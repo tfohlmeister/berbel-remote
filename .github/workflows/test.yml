@@ -39,6 +39,9 @@ jobs:
           cp BerbelRemote/src/config.example.h BerbelRemote/src/config.h
           pio run -e esp32dev -d BerbelRemote
           pio run -e esp32s3 -d BerbelRemote
+          pio run -e esp32c3 -d BerbelRemote
+          pio run -e esp32c3-ld2410 -d BerbelRemote
+          PLATFORMIO_BUILD_FLAGS="-DENABLE_LD2410=1" pio run -e esp32dev -e esp32s3 -d BerbelRemote
 
       # Each remote profile switches different entities and button codes on, so
       # a build that only ever sees the default one never compiles the others.
