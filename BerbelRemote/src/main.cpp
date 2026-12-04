@@ -44,6 +44,10 @@
  *   - BLE Verbindung  (binary_sensor)  BLE connection status
  *   - Cover State     (sensor)         Diagnostic: up/moving up/moving down/down (only with HOOD_HAS_LIFT)
  *   - Status Raw      (sensor)         Raw status frame as hex, for debugging
+ *   - Remote Log      (switch)         Mirror firmware log to MQTT (diagnostic)
+ *   - Log             (sensor)         Most recent firmware log line (diagnostic, disabled by default)
+ *   - Praesenz / Bewegung / Stillstand (binary_sensor)  HLK-LD2410 presence (only with ENABLE_LD2410)
+ *   - Erkennungs-/Bewegungs-/Stillstandsdistanz & Energie (sensor)  HLK-LD2410 telemetry (only with ENABLE_LD2410)
  *
  * Critical requirements:
  * 1. MAC must use Texas Instruments OUI (88:01:F9 or 30:AF:7E)
@@ -97,6 +101,56 @@
 // on boot, so a device that was switched on stays on across a reboot.
 #ifndef REMOTE_LOG_DEFAULT
 #define REMOTE_LOG_DEFAULT false
+#endif
+
+// Optional HLK-LD2410 24 GHz mmWave presence radar over Serial1. Off by default
+// so builds without a sensor compile out the UART driver, parser and polling
+// loop (only the retained discovery cleanup entries run on MQTT connect).
+#ifndef ENABLE_LD2410
+#define ENABLE_LD2410 false
+#endif
+
+#if ENABLE_LD2410
+#include "ld2410_protocol.h"
+
+#ifndef LD2410_BAUD
+#define LD2410_BAUD 256000
+#endif
+
+// Default UART1 pins per MCU, avoiding strapping and USB-JTAG pins.
+#ifndef LD2410_RX_PIN
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define LD2410_RX_PIN 4
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#define LD2410_RX_PIN 18
+#else
+#define LD2410_RX_PIN 16
+#endif
+#endif
+
+#ifndef LD2410_TX_PIN
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define LD2410_TX_PIN 5
+#else
+#define LD2410_TX_PIN 17
+#endif
+#endif
+
+#ifndef LD2410_PUBLISH_INTERVAL_MS
+#define LD2410_PUBLISH_INTERVAL_MS 1000
+#endif
+
+#ifndef LD2410_DISTANCE_DEADBAND_CM
+#define LD2410_DISTANCE_DEADBAND_CM 5
+#endif
+
+#ifndef LD2410_ENERGY_DEADBAND
+#define LD2410_ENERGY_DEADBAND 5
+#endif
+
+#ifndef LD2410_TIMEOUT_MS
+#define LD2410_TIMEOUT_MS 5000
+#endif
 #endif
 
 // ============================================================================
@@ -178,6 +232,8 @@
 #define MQTT_LOG            MQTT_BASE "/log"
 #define MQTT_LOG_STATE      MQTT_BASE "/log/state"
 #define MQTT_CMD_LOG        MQTT_BASE "/log/set"
+#define MQTT_RADAR_STATE    MQTT_BASE "/radar/state"
+#define MQTT_RADAR_AVAIL    MQTT_BASE "/radar/available"
 
 // ============================================================================
 // Hood State
@@ -203,13 +259,28 @@ struct HoodState {
 };
 
 // ============================================================================
-// Onboard LED (GPIO 2 on most classic ESP32 dev boards). Boards that put their
-// LED elsewhere - the ESP32-S3-DevKitC-1 has only an addressable RGB LED, which
-// this plain digitalWrite cannot drive - override LED_PIN in config.h.
+// Onboard LED. Defaults to GPIO 2 (active high) on classic ESP32 dev boards,
+// and GPIO 8 (active low) on ESP32-C3 (SuperMini blue LED). Boards that put
+// their LED elsewhere - the ESP32-S3-DevKitC-1 has only an addressable RGB
+// LED, which this plain digitalWrite cannot drive - override LED_PIN and
+// LED_ACTIVE_LOW in config.h.
 // ============================================================================
 #ifndef LED_PIN
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define LED_PIN 8
+#else
 #define LED_PIN 2
 #endif
+#endif
+#ifndef LED_ACTIVE_LOW
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define LED_ACTIVE_LOW true
+#else
+#define LED_ACTIVE_LOW false
+#endif
+#endif
+#define LED_ON  (LED_ACTIVE_LOW ? LOW : HIGH)
+#define LED_OFF (LED_ACTIVE_LOW ? HIGH : LOW)
 #define LED_BLINK_MS 500  // blink interval when disconnected
 
 // ============================================================================
@@ -258,6 +329,16 @@ bool discoveryPublished = false;
 bool wifiStarted = false;
 bool otaReady = false;
 bool hoodStateValid = false;  // true after first real status from hood (not sync)
+
+#if ENABLE_LD2410
+ld2410::FrameParser ld2410Parser;
+ld2410::PublishTracker ld2410PublishTracker;
+ld2410::Reading ld2410Reading;
+bool ld2410Valid = false;
+bool ld2410OnlinePublished = false;
+unsigned long ld2410LastFrameAt = 0;
+bool ld2410TimeoutLogged = false;
+#endif
 
 // Status update from BLE callback (processed in loop)
 volatile bool newStatusReceived = false;
@@ -425,6 +506,11 @@ void processCmdQueue();
 void publishState();
 void publishDiscovery();
 void startAdvertising();
+#if ENABLE_LD2410
+void publishRadarAvailability(bool online);
+void publishRadarState();
+void pollLd2410(bool allowPublish = true);
+#endif
 
 // ============================================================================
 // Start BLE Advertising with raw data
@@ -632,6 +718,11 @@ void sendButton(uint8_t code, const char* name, uint16_t holdMs) {
   while ((long)(millis() - holdUntil) < 0) {
     delay(10);
     processHoodStatus();
+#if ENABLE_LD2410
+    // Drain UART1 only; never publish to MQTT mid-press, otherwise a stalled
+    // TCP socket could turn a 100 ms short press into a long press on the hood.
+    pollLd2410(false);
+#endif
     publishPendingLogs();  // otherwise the whole hold shows up at its end
   }
 
@@ -764,6 +855,111 @@ void publishState() {
   mqtt.publish(MQTT_STATE, json, true);
 }
 
+#if ENABLE_LD2410
+void publishRadarAvailability(bool online) {
+  if (!mqtt.connected()) return;
+  if (mqtt.publish(MQTT_RADAR_AVAIL, online ? "online" : "offline", true)) {
+    ld2410OnlinePublished = online;
+  }
+}
+
+void publishRadarState() {
+  if (!mqtt.connected() || !ld2410Valid) return;
+
+  if (!ld2410OnlinePublished) {
+    publishRadarAvailability(true);
+  }
+
+  char json[224];
+  snprintf(json, sizeof(json),
+    "{"
+    "\"presence\":\"%s\","
+    "\"moving\":\"%s\","
+    "\"stationary\":\"%s\","
+    "\"moving_distance\":%u,"
+    "\"moving_energy\":%u,"
+    "\"still_distance\":%u,"
+    "\"still_energy\":%u,"
+    "\"detection_distance\":%u"
+    "}",
+    ld2410Reading.presence() ? "ON" : "OFF",
+    ld2410Reading.moving() ? "ON" : "OFF",
+    ld2410Reading.stationary() ? "ON" : "OFF",
+    (unsigned)ld2410Reading.movingDistanceCm,
+    (unsigned)ld2410Reading.movingEnergy,
+    (unsigned)ld2410Reading.stillDistanceCm,
+    (unsigned)ld2410Reading.stillEnergy,
+    (unsigned)ld2410Reading.detectionDistanceCm);
+
+  if (mqtt.publish(MQTT_RADAR_STATE, json, true)) {
+    ld2410PublishTracker.markPublished(ld2410Reading, millis());
+  }
+}
+
+void pollLd2410(bool allowPublish) {
+  static const ld2410::PublishConfig publishCfg(
+    LD2410_PUBLISH_INTERVAL_MS,
+    LD2410_DISTANCE_DEADBAND_CM,
+    LD2410_ENERGY_DEADBAND
+  );
+
+  // Cap bytes per loop iteration so a noisy or floating RX line cannot starve
+  // BLE, MQTT or OTA. Keep the latest decoded frame in a burst so reconnect
+  // stalls do not replay stale intermediate states onto MQTT.
+  ld2410::Reading decoded;
+  bool gotFrame = false;
+  int budget = 256;
+  while (budget-- > 0 && Serial1.available() > 0) {
+    uint8_t b = (uint8_t)Serial1.read();
+    if (ld2410Parser.feed(b, &decoded)) {
+      gotFrame = true;
+    }
+  }
+
+  unsigned long now = millis();
+  if (gotFrame) {
+    bool stateChanged = !ld2410Valid || decoded.targetState != ld2410Reading.targetState;
+    ld2410Reading = decoded;
+    ld2410Valid = true;
+    ld2410LastFrameAt = now;
+    if (ld2410TimeoutLogged) {
+      ld2410TimeoutLogged = false;
+      Log.println("[LD2410] Receiving frames again");
+    }
+    if (stateChanged) {
+      Log.printf("[LD2410] presence=%s moving=%s (%ucm/%u%%) still=%s (%ucm/%u%%) detect=%ucm\n",
+                 ld2410Reading.presence() ? "ON" : "OFF",
+                 ld2410Reading.moving() ? "ON" : "OFF",
+                 (unsigned)ld2410Reading.movingDistanceCm,
+                 (unsigned)ld2410Reading.movingEnergy,
+                 ld2410Reading.stationary() ? "ON" : "OFF",
+                 (unsigned)ld2410Reading.stillDistanceCm,
+                 (unsigned)ld2410Reading.stillEnergy,
+                 (unsigned)ld2410Reading.detectionDistanceCm);
+    }
+  } else if (now - ld2410LastFrameAt >= LD2410_TIMEOUT_MS) {
+    if (ld2410Valid) {
+      ld2410Valid = false;
+      ld2410PublishTracker.reset();
+    }
+    if (allowPublish && ld2410OnlinePublished) {
+      publishRadarAvailability(false);
+    }
+    if (!ld2410TimeoutLogged) {
+      ld2410TimeoutLogged = true;
+      Log.printf("[LD2410] No valid frames for %u ms (check wiring RX=GPIO%d TX=GPIO%d and %lu baud)\n",
+                 (unsigned)LD2410_TIMEOUT_MS, LD2410_RX_PIN, LD2410_TX_PIN,
+                 (unsigned long)LD2410_BAUD);
+    }
+  }
+
+  if (allowPublish && ld2410Valid &&
+      ld2410PublishTracker.shouldPublish(ld2410Reading, now, publishCfg)) {
+    publishRadarState();
+  }
+}
+#endif
+
 // ============================================================================
 // HA MQTT Discovery
 // ============================================================================
@@ -773,9 +969,22 @@ static const char DISCOVERY_DEVICE[] =
   ",\"name\":\"Berbel Hood\""
   ",\"mf\":\"Berbel\",\"mdl\":\"" REMOTE_NAME "\"}}";
 
-void publishDiscoveryMsg(const char* topic, const char* fields) {
+#if ENABLE_LD2410
+// Radar entities depend on both the ESP32 LWT and the sensor's own UART stream,
+// so a disconnected or stalled LD2410 turns unavailable instead of freezing on
+// its last retained presence value.
+static const char DISCOVERY_DEVICE_RADAR[] =
+  ",\"avty\":[{\"t\":\"" MQTT_AVAIL "\"},{\"t\":\"" MQTT_RADAR_AVAIL "\"}]"
+  ",\"avty_mode\":\"all\""
+  ",\"dev\":{\"ids\":[\"berbel_hood\"]"
+  ",\"name\":\"Berbel Hood\""
+  ",\"mf\":\"Berbel\",\"mdl\":\"" REMOTE_NAME "\"}}";
+#endif
+
+void publishDiscoveryMsg(const char* topic, const char* fields,
+                         const char* suffix = DISCOVERY_DEVICE) {
   char buf[768];
-  snprintf(buf, sizeof(buf), "{%s%s", fields, DISCOVERY_DEVICE);
+  snprintf(buf, sizeof(buf), "{%s%s", fields, suffix);
   mqtt.publish(topic, buf, true);
   delay(50);
 }
@@ -811,6 +1020,18 @@ void cleanupOldDiscovery() {
     "homeassistant/button/berbel_hood/move_up/config",
     "homeassistant/button/berbel_hood/move_down/config",
     "homeassistant/sensor/berbel_hood/cover_state/config",
+#endif
+#if !ENABLE_LD2410
+    "homeassistant/binary_sensor/berbel_hood/radar_presence/config",
+    "homeassistant/binary_sensor/berbel_hood/radar_moving/config",
+    "homeassistant/binary_sensor/berbel_hood/radar_stationary/config",
+    "homeassistant/sensor/berbel_hood/radar_detection_distance/config",
+    "homeassistant/sensor/berbel_hood/radar_moving_distance/config",
+    "homeassistant/sensor/berbel_hood/radar_still_distance/config",
+    "homeassistant/sensor/berbel_hood/radar_moving_energy/config",
+    "homeassistant/sensor/berbel_hood/radar_still_energy/config",
+    MQTT_RADAR_STATE,
+    MQTT_RADAR_AVAIL,
 #endif
     nullptr
   };
@@ -1046,6 +1267,102 @@ void publishDiscovery() {
     "\"ic\":\"mdi:bug\""
   );
 
+#if ENABLE_LD2410
+  // HLK-LD2410 presence radar
+  publishDiscoveryMsg(
+    "homeassistant/binary_sensor/berbel_hood/radar_presence/config",
+    "\"name\":\"Pr\\u00e4senz\","
+    "\"uniq_id\":\"berbel_radar_presence\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.presence }}\","
+    "\"dev_cla\":\"occupancy\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/binary_sensor/berbel_hood/radar_moving/config",
+    "\"name\":\"Bewegung\","
+    "\"uniq_id\":\"berbel_radar_moving\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.moving }}\","
+    "\"dev_cla\":\"motion\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/binary_sensor/berbel_hood/radar_stationary/config",
+    "\"name\":\"Stillstand\","
+    "\"uniq_id\":\"berbel_radar_stationary\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.stationary }}\","
+    "\"dev_cla\":\"occupancy\","
+    "\"ic\":\"mdi:account\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/sensor/berbel_hood/radar_detection_distance/config",
+    "\"name\":\"Erkennungsdistanz\","
+    "\"uniq_id\":\"berbel_radar_detection_distance\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.detection_distance }}\","
+    "\"dev_cla\":\"distance\","
+    "\"unit_of_meas\":\"cm\","
+    "\"stat_cla\":\"measurement\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/sensor/berbel_hood/radar_moving_distance/config",
+    "\"name\":\"Bewegungsdistanz\","
+    "\"uniq_id\":\"berbel_radar_moving_distance\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.moving_distance }}\","
+    "\"dev_cla\":\"distance\","
+    "\"unit_of_meas\":\"cm\","
+    "\"stat_cla\":\"measurement\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/sensor/berbel_hood/radar_still_distance/config",
+    "\"name\":\"Stillstandsdistanz\","
+    "\"uniq_id\":\"berbel_radar_still_distance\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.still_distance }}\","
+    "\"dev_cla\":\"distance\","
+    "\"unit_of_meas\":\"cm\","
+    "\"stat_cla\":\"measurement\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/sensor/berbel_hood/radar_moving_energy/config",
+    "\"name\":\"Bewegungsenergie\","
+    "\"uniq_id\":\"berbel_radar_moving_energy\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.moving_energy }}\","
+    "\"unit_of_meas\":\"%\","
+    "\"stat_cla\":\"measurement\","
+    "\"ent_cat\":\"diagnostic\","
+    "\"ic\":\"mdi:signal-variant\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/sensor/berbel_hood/radar_still_energy/config",
+    "\"name\":\"Stillstandsenergie\","
+    "\"uniq_id\":\"berbel_radar_still_energy\","
+    "\"stat_t\":\"" MQTT_RADAR_STATE "\","
+    "\"val_tpl\":\"{{ value_json.still_energy }}\","
+    "\"unit_of_meas\":\"%\","
+    "\"stat_cla\":\"measurement\","
+    "\"ent_cat\":\"diagnostic\","
+    "\"ic\":\"mdi:signal-variant\"",
+    DISCOVERY_DEVICE_RADAR
+  );
+#endif
+
   discoveryPublished = true;
   Log.println("[MQTT] Discovery published!");
 }
@@ -1232,6 +1549,10 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     Log.println("[MQTT] HA restarted, re-publishing discovery...");
     publishDiscovery();
     publishState();
+#if ENABLE_LD2410
+    publishRadarAvailability(ld2410Valid);
+    publishRadarState();
+#endif
   }
   // Remote logging on/off
   else if (t == MQTT_CMD_LOG) {
@@ -1366,6 +1687,10 @@ void mqttReconnect() {
 
     publishDiscovery();
     publishState();
+#if ENABLE_LD2410
+    publishRadarAvailability(ld2410Valid);
+    publishRadarState();
+#endif
   } else {
     Log.printf("[MQTT] Failed, rc=%d\n", mqtt.state());
   }
@@ -1386,7 +1711,7 @@ void setup() {
 
   // LED setup - starts blinking (disconnected state)
   pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, HIGH);
+  digitalWrite(LED_PIN, LED_ON);
 
   Log.println("\n============================================");
   Log.println("  BERBEL REMOTE - HA Bridge (NimBLE)");
@@ -1515,6 +1840,14 @@ void setup() {
   Log.printf("[SYS] Free heap after WiFi: %u bytes\n", esp_get_free_heap_size());
   wifiStarted = true;
 
+#if ENABLE_LD2410
+  Serial1.setRxBufferSize(512);
+  Serial1.begin(LD2410_BAUD, SERIAL_8N1, LD2410_RX_PIN, LD2410_TX_PIN);
+  ld2410LastFrameAt = millis();
+  Log.printf("[LD2410] UART1 started at %lu baud (RX=GPIO%d, TX=GPIO%d)\n",
+             (unsigned long)LD2410_BAUD, LD2410_RX_PIN, LD2410_TX_PIN);
+#endif
+
   Log.println("\n============================================");
   Log.println("  Ready! Waiting for hood...");
   Log.println("============================================\n");
@@ -1585,7 +1918,7 @@ void loop() {
 
   // --- LED: off when connected, blink when disconnected ---
   if (deviceConnected) {
-    digitalWrite(LED_PIN, LOW);
+    digitalWrite(LED_PIN, LED_OFF);
   } else {
     static unsigned long lastLedToggle = 0;
     if (now - lastLedToggle >= LED_BLINK_MS) {
@@ -1632,6 +1965,10 @@ void loop() {
   processCmdQueue();
 
   processHoodStatus();
+
+#if ENABLE_LD2410
+  pollLd2410();
+#endif
 
   delay(10);
 }

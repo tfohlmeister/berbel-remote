@@ -140,6 +140,7 @@ stops pairing.
    | `HOOD_HAS_LIFT` | `true` | Your hood has no lift ("Liftfunktion Heben/Senken"): set `false` to drop the Position, Hochfahren, Herunterfahren and Cover State entities. Renamed from `HOOD_HAS_COVER`, which still works but warns at compile time. |
    | `HOOD_HAS_MULTI_BUTTON` | `false` | You assigned something to the multifunction button in the Berbel app: set `true` to add a Multifunktion button that presses it. |
    | `HOOD_HAS_CEILING_LIGHT` | `false` | Your hood has a ceiling connection with effect lighting (a third lamp) **and** the multifunction button is assigned to toggle it: set `true` to add the Deckenlicht entity. Any other assignment needs `HOOD_HAS_MULTI_BUTTON` instead, see [The multifunction button](#the-multifunction-button). |
+   | `ENABLE_LD2410` | `false` | You wired an HLK-LD2410 24 GHz mmWave presence sensor to UART1: set `true` (or use the `esp32c3-ld2410` / `ota-c3-ld2410` build environments) to publish presence, motion and distance entities to Home Assistant. See [Optional HLK-LD2410 presence radar](#optional-hlk-ld2410-presence-radar). |
 
 3. **Build and flash:**
    ```bash
@@ -153,6 +154,20 @@ stops pairing.
    ```bash
    pio run -e esp32s3 -t upload
    pio run -e ota-s3 -t upload
+   ```
+
+   On an ESP32-C3 with native USB-Serial-JTAG (such as an ESP32-C3 SuperMini),
+   use `esp32c3` and `ota-c3` (which enable USB-CDC on boot, DIO flash mode for
+   SuperMini compatibility, and the active-low onboard LED on GPIO 8). Boards
+   whose USB port goes through a UART0 bridge (such as the Espressif
+   ESP32-C3-DevKitM-1) need `-DARDUINO_USB_CDC_ON_BOOT=0` to see firmware logs
+   over that USB port. Append `-ld2410` to enable the optional HLK-LD2410
+   presence radar without editing `config.h`:
+   ```bash
+   pio run -e esp32c3 -t upload
+   pio run -e ota-c3 -t upload
+   pio run -e esp32c3-ld2410 -t upload
+   pio run -e ota-c3-ld2410 -t upload
    ```
 
 4. **Pair with the hood:**
@@ -200,6 +215,51 @@ All entities are created automatically via MQTT auto-discovery.
 | Status Raw | Sensor | Raw status frame as hex, 9 or 13 bytes (diagnostic) |
 | Remote Log | Switch | Mirror the firmware log to MQTT (diagnostic) |
 | Log | Sensor | Most recent firmware log line (diagnostic, disabled by default) |
+| Präsenz | Binary Sensor | Overall radar occupancy *(`ENABLE_LD2410` only)* |
+| Bewegung | Binary Sensor | Moving target detected *(`ENABLE_LD2410` only)* |
+| Stillstand | Binary Sensor | Stationary target detected *(`ENABLE_LD2410` only)* |
+| Erkennungsdistanz | Sensor | Radar detection distance in cm *(`ENABLE_LD2410` only)* |
+| Bewegungsdistanz | Sensor | Moving target distance in cm *(`ENABLE_LD2410` only)* |
+| Stillstandsdistanz | Sensor | Stationary target distance in cm *(`ENABLE_LD2410` only)* |
+| Bewegungsenergie | Sensor | Moving target energy in % (diagnostic) *(`ENABLE_LD2410` only)* |
+| Stillstandsenergie | Sensor | Stationary target energy in % (diagnostic) *(`ENABLE_LD2410` only)* |
+
+### Optional HLK-LD2410 presence radar
+
+An **HLK-LD2410** (including the 4-pin v1.3 module without Bluetooth) can share
+the ESP32 over UART1 so the same board acts as both Berbel remote and kitchen
+mmWave presence sensor. The feature is compiled out by default (`ENABLE_LD2410
+false`), leaving standard builds without the UART driver, parser or radar
+polling loop (only the retained discovery cleanup runs once per MQTT connect).
+
+Enable it either by building `-e esp32c3-ld2410` / `-e ota-c3-ld2410`, or by
+setting `#define ENABLE_LD2410 true` in `src/config.h` for any board.
+
+**Wiring (5 V supply, 3.3 V UART logic, 256000 baud 8N1):**
+
+| LD2410 Pin | ESP32-C3 SuperMini (default) | ESP32-S3 (default) | ESP32 (default) |
+|---|---|---|---|
+| `5V` (`VCC`) | `5V` | `5V` | `5V` |
+| `GND` | `GND` | `GND` | `GND` |
+| `TX` | `GPIO 4` (`LD2410_RX_PIN`) | `GPIO 18` | `GPIO 16` |
+| `RX` | `GPIO 5` (`LD2410_TX_PIN`) | `GPIO 17` | `GPIO 17` |
+
+The ESP32-C3 defaults (`GPIO 4` / `GPIO 5`) avoid the strapping pins (`GPIO 2`,
+`8`, `9`), the USB-Serial-JTAG pins (`GPIO 18`, `19`) and UART0 (`GPIO 20`,
+`21`). On an ESP32-C3 SuperMini, overriding `LD2410_RX_PIN` / `LD2410_TX_PIN`
+to `GPIO 20` / `GPIO 21` also works (the ROM bootloader emits ~115200-baud text
+on `GPIO 21` at reset, which the LD2410 ignores at 256000 baud), whereas boards
+with an onboard USB-UART bridge on UART0 (such as the DevKitM-1) must keep
+`GPIO 4` / `GPIO 5`.
+
+State is published to `berbel/hood/radar/state` as JSON, with sensor
+availability on `berbel/hood/radar/available` (combined with
+`berbel/hood/available` via `availability_mode: all`, so a disconnected or
+stalled radar turns `unavailable` in Home Assistant after 5 s instead of staying
+stuck on its last state). Changes to `presence`, `moving` or `stationary` are
+published immediately; numeric distance and energy updates are throttled
+(default: at most once per `1000 ms` with a `5 cm` / `5%` deadband) so the
+10 Hz radar stream does not flood the MQTT broker.
 
 ### The multifunction button
 
@@ -373,11 +433,13 @@ berbel-remote/
 │   ├── src/
 │   │   ├── main.cpp              # Firmware: BLE/WiFi/MQTT wiring
 │   │   ├── berbel_protocol.h     # Pure protocol logic (unit-tested)
+│   │   ├── ld2410_protocol.h     # Pure HLK-LD2410 frame parser (unit-tested)
 │   │   ├── remote_profile.h      # Which remote to emulate (6bT / 8bT / 7bT)
 │   │   ├── config.example.h      # WiFi/MQTT config template
 │   │   └── config.h              # Your credentials (gitignored)
 │   ├── test/
-│   │   └── test_protocol/        # Host-side unit tests (Unity)
+│   │   ├── test_protocol/        # Host-side Berbel protocol unit tests (Unity)
+│   │   └── test_ld2410/          # Host-side LD2410 parser unit tests (Unity)
 │   └── platformio.ini            # Build configuration
 ├── tools/
 │   └── fakehood/                 # Fake hood: read a remote out over BLE
@@ -393,9 +455,10 @@ berbel-remote/
 
 ## Testing
 
-The reverse-engineered protocol logic (status decoding, fan/cover state, JSON
-parsing) lives in `src/berbel_protocol.h` as dependency-free functions, so it
-can be unit-tested on the host without an ESP32:
+The reverse-engineered Berbel protocol logic (status decoding, fan/cover state,
+JSON parsing) lives in `src/berbel_protocol.h` and the HLK-LD2410 frame parser
+and publish throttling live in `src/ld2410_protocol.h` as dependency-free
+functions, so both can be unit-tested on the host without an ESP32:
 
 ```bash
 cd BerbelRemote

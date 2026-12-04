@@ -10,11 +10,13 @@
 #define MQTT_USER "mqtt-user"
 #define MQTT_PASS "mqtt-password"
 
-// Status LED. Defaults to GPIO 2, the onboard LED of most classic ESP32 dev
-// boards. The ESP32-S3-DevKitC-1 has only an addressable RGB LED, which this
-// firmware cannot drive, so there the indicator stays dark unless you wire a
-// plain LED to a free pin and name it here.
+// Status LED. Defaults to GPIO 2 (active high) on classic ESP32 dev boards and
+// GPIO 8 (active low) on ESP32-C3 (SuperMini blue onboard LED). The
+// ESP32-S3-DevKitC-1 has only an addressable RGB LED, which this firmware
+// cannot drive, so there the indicator stays dark unless you wire a plain LED
+// to a free pin and name it here.
 // #define LED_PIN 2
+// #define LED_ACTIVE_LOW false
 
 // Mirror the firmware log to the MQTT topic berbel/hood/log. Off here means the
 // log can still be switched on at runtime through the "Remote Log" switch in
@@ -75,3 +77,28 @@
 //   #define BTN_LIGHT_CEILING 0x12
 // If your hood does neither, berbel/hood/debug/send can find the code, see
 // the README.
+
+// Optional HLK-LD2410 24 GHz mmWave presence radar over Serial1 (256000 baud).
+// Disabled by default so builds without a sensor compile out the UART driver,
+// parser and polling loop. Enable it here or build one of the `-ld2410`
+// PlatformIO environments (`esp32c3-ld2410`, `ota-c3-ld2410`), which pass
+// `-DENABLE_LD2410=1`.
+#ifndef ENABLE_LD2410
+#define ENABLE_LD2410 false
+#endif
+
+// UART1 pins and polling defaults when ENABLE_LD2410 is true.
+// Defaults avoid strapping, USB-JTAG and UART0 ROM-boot pins:
+//   ESP32-C3: RX=GPIO 4,  TX=GPIO 5   (GPIO 20/21 also work on SuperMini; the
+//                                      ROM boot log at 115200 baud on GPIO 21
+//                                      is ignored by the LD2410 at 256000 baud)
+//   ESP32-S3: RX=GPIO 18, TX=GPIO 17
+//   ESP32:    RX=GPIO 16, TX=GPIO 17
+// Wire crossover: LD2410 TX -> LD2410_RX_PIN, LD2410 RX -> LD2410_TX_PIN.
+// #define LD2410_RX_PIN 4
+// #define LD2410_TX_PIN 5
+// #define LD2410_BAUD 256000
+// #define LD2410_PUBLISH_INTERVAL_MS 1000
+// #define LD2410_DISTANCE_DEADBAND_CM 5
+// #define LD2410_ENERGY_DEADBAND 5
+// #define LD2410_TIMEOUT_MS 5000
