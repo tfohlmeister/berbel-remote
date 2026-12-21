@@ -1,8 +1,9 @@
 # Reverse Engineering: the Berbel BLE Protocol
 
-Documentation of the reverse-engineered BLE protocol used by Berbel kitchen hoods and their remote
-controls: the **BFB 6bT** (Art. 1090045), the **BFB 8bT** (Art. 1090093) that replaced it, and the
-**BFB 7bT** (Art. 1090084) that ships with the Skyline Edge models.
+Documentation of the reverse-engineered BLE protocols used by Berbel kitchen hoods and their remote
+controls: the **BFB 5** ("Model 751A", ~2018 hoods), the **BFB 6bT** (Art. 1090045), the **BFB 8bT**
+(Art. 1090093) that replaced it, and the **BFB 7bT** (Art. 1090084) that ships with the Skyline Edge
+models.
 
 Two routes produced what is here. The hood-side findings come from sniffing BLE traffic between an
 original remote and a hood with an nRF52840 dongle and Wireshark. The remote-side findings, which is
@@ -634,6 +635,56 @@ direction of the last movement rather than read from the hood. Switching the
 hood off produces no movement frames at all: it does not retract on its own.
 
 On connect, the hood sends a sync packet (all bytes `0x11`) which should be ignored.
+
+## BFB 5 ("Model 751A", ~2018 Hoods)
+
+Reverse engineered and measured on a real BFB 5 / Model 751A remote and a 2018
+Skyline Edge `BDL-115-SKE-2-W` by Tim Gauding
+([@derFrink](https://github.com/derFrink),
+[derFrink/Berbel-Bridge-32](https://github.com/derFrink/Berbel-Bridge-32)).
+
+Unlike the BFB 6bT, 7bT and 8bT, the 751A is a **pure BLE HID keyboard** with
+no `f004` custom service. Its GATT table matches the handles above through the
+last HID vendor output report (`0x2E` declaration, `0x2F` value, `0x30` report
+reference) and stops before `0x31`. The 2018 hood addresses fixed handles
+directly instead of discovering them by UUID: it subscribes to Consumer Control
+(value handle `0x20`, CCCD `0x21`, report ID 3) and Keyboard input (value handle
+`0x24`, CCCD `0x25`, report ID 2) and writes the 3-byte LED output report to
+value handle `0x28`.
+
+- **Identity:** Device Name `Hood BLE`, Appearance `0x0180`, PnP ID
+  `02 9b11 2921 0100` (ruwido, identical to BFB 8bT), PPCP
+  `08 00 08 00 31 00 96 00` (10 ms interval, latency 49, 1.5 s timeout), TI OUI
+  (`F0:45:DA:xx:xx:xx`).
+- **Advertising (pairing mode):** Flags `0x05`, Appearance `0x0180`, incomplete
+  16-bit UUIDs `0x1812` & `0x180F`, Class of Device `0x00050C`, Complete Local
+  Name `Hood BLE`, plus Scan Response `Hood BLE`.
+- **Key input report (Report ID 2, Handle `0x24`, 8 bytes):** Press
+  `00 00 <code> 00 00 00 00 00`, Release `00 00 00 00 00 00 00 00`:
+
+| Function | HID Keycode | HID Usage | LED Field (Output Report) |
+|---|---|---|---|
+| Power | `0x66` | Keyboard Power | none |
+| Fan 1 | `0x3A` | F1 | Field 0 |
+| Fan 2 | `0x3B` | F2 | Field 1 |
+| Fan 3 | `0x3C` | F3 | Field 2 |
+| Fan Power | `0x3D` | F4 | Field 3 (blinks) |
+| Sync | `0x3E` | F5 | Field 4 |
+| Recirculation | `0x3F` | F6 | Field 5 (not set by hood) |
+| Multifunction | `0x40` | F7 | Field 6 |
+| Afterrun (Nachlauf) | `0x41` | F8 | Field 7 (blinks) |
+| Effect Light (Oberlicht) | `0x4B` | Page Up | Field 8 |
+| Cooktop Light (Unterlicht) | `0x4E` | Page Down | Field 9 |
+| Lift Up | `0x52` | Up Arrow | Field 10 |
+| Lift Down | `0x51` | Down Arrow | Field 11 |
+
+- **LED output report (Report ID 2, Handle `0x28`, 3 bytes):** 12 fields of 2 bits
+  (LSB first), values `1` = off, `2` = on, `3` = slow blink. Idle is `55 55 55`;
+  `AA AA AA` is a lamp test sent on every connect and must be ignored.
+- **Connection behaviour:** The hood connects with a 500 ms supervision timeout
+  (accepts an immediate update to 6 s), disconnects after ~100 s of idle (an
+  all-zero key report every 40 s keeps the link alive), and reconnects in ~1 s
+  when called with high-duty directed advertising.
 
 ## Wireshark Analysis Commands
 

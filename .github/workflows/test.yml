@@ -38,6 +38,7 @@ jobs:
         run: |
           cp BerbelRemote/src/config.example.h BerbelRemote/src/config.h
           pio run -e esp32dev -d BerbelRemote
+          pio run -e esp32dev-bfb5 -d BerbelRemote
           pio run -e esp32s3 -d BerbelRemote
           pio run -e esp32c3 -d BerbelRemote
           pio run -e esp32c3-ld2410 -d BerbelRemote
@@ -78,5 +79,16 @@ jobs:
                   echo "::endgroup::"
                 done
               done
+            done
+          done
+          for lift in true false; do
+            for multi in true false; do
+              echo "::group::REMOTE_BFB_5 LIFT=$lift MULTI=$multi"
+              sed -e "s/^#define HOOD_HAS_LIFT .*/#define HOOD_HAS_LIFT $lift/" \
+                  -e "s/^#define HOOD_HAS_CEILING_LIGHT .*/#define HOOD_HAS_CEILING_LIGHT false/" \
+                  -e "s/^#define HOOD_HAS_MULTI_BUTTON .*/#define HOOD_HAS_MULTI_BUTTON $multi/" \
+                  BerbelRemote/src/config.example.h > BerbelRemote/src/config.h
+              pio run -e esp32dev-bfb5 -d BerbelRemote
+              echo "::endgroup::"
             done
           done
