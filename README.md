@@ -14,8 +14,9 @@ integration via MQTT. One build flag picks which remote to be:
 
 All four remotes were read out key by key over BLE, so the codes here are
 measured rather than inferred. Developed and tested against a Berbel Skyline
-Frame; BFB 5 (Model 751A) protocol reverse engineered and contributed by Tim
-Gauding ([@derFrink](https://github.com/derFrink),
+Frame; BFB 5 (Model 751A) protocol, original-remote bridge, and local Web UI
+reverse engineered and contributed by **Tim Gauding**
+([@derFrink](https://github.com/derFrink),
 [Berbel-Bridge-32](https://github.com/derFrink/Berbel-Bridge-32)) on a 2018
 Skyline Edge.
 
@@ -540,6 +541,10 @@ CI runs both suites, a firmware compile check for every remote profile and
 every hood feature flag combination, on each push (see the tests badge at the
 top). The hardware I/O (BLE, WiFi, MQTT, OTA) is exercised on
 the device, not in CI.
+
+## Credits
+
+- **Tim Gauding ([@derFrink](https://github.com/derFrink))** and his project [Berbel-Bridge-32](https://github.com/derFrink/Berbel-Bridge-32) for reverse engineering the BFB 5 (Model 751A) protocol on a 2018 Skyline Edge, testing the integration on real hardware, and contributing the ideas and reference implementations for both the physical-remote BLE bridge (`ENABLE_REMOTE_BRIDGE`) and the local HTTP Web UI (`ENABLE_WEB_UI`).
 
 ## Contributing
 
