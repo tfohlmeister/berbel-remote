@@ -239,8 +239,8 @@ inline void formatStatusRaw(const uint8_t* raw, size_t len, char* out, size_t ou
 
 // Parse the space-separated hex string used for `status_raw` back into bytes.
 // Returns the number of bytes parsed, 0 if the string is malformed, holds fewer
-// than 9 bytes or more than fit. `out` is only written on success.
-inline size_t parseStatusRaw(const char* s, uint8_t* out, size_t outLen) {
+// than `minLen` bytes or more than fit. `out` is only written on success.
+inline size_t parseStatusRaw(const char* s, uint8_t* out, size_t outLen, size_t minLen = 9) {
   auto hexVal = [](char c) -> int {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
@@ -261,7 +261,7 @@ inline size_t parseStatusRaw(const char* s, uint8_t* out, size_t outLen) {
     parsed[count++] = (uint8_t)((hi << 4) | lo);
     p += 2;
   }
-  if (count < 9) return 0;
+  if (count < minLen) return 0;
 
   memcpy(out, parsed, count);
   return count;

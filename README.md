@@ -1,4 +1,4 @@
-# Berbel Remote Emulator - BFB 6bT, 8bT and 7bT over BLE
+# Berbel Remote Emulator - BFB 5, 6bT, 8bT and 7bT over BLE
 
 [![tests](https://github.com/tfohlmeister/berbel-remote/actions/workflows/test.yml/badge.svg)](https://github.com/tfohlmeister/berbel-remote/actions/workflows/test.yml)
 
@@ -7,13 +7,17 @@ integration via MQTT. One build flag picks which remote to be:
 
 | Profile | Remote | Keys | Reaches |
 |---|---|---|---|
+| `REMOTE_BFB_5` | **BFB 5** (Model 751A) | 13 | ~2018 hoods (e.g. Skyline Edge BDL-115-SKE-2-W), pure BLE HID keyboard |
 | `REMOTE_BFB_6BT` | **BFB 6bT** (Art. 1090045) | 13 | hoods with berbel Connect 2.0, from Nov 2020 |
 | `REMOTE_BFB_8BT` | **BFB 8bT** (Art. 1090093) | 13 | the same hoods; the 6bT's replacement |
 | `REMOTE_BFB_7BT` | **BFB 7bT** (Art. 1090084) | 19 | Skyline Edge Base and Play |
 
-All three remotes were read out key by key over BLE, so the codes here are
+All four remotes were read out key by key over BLE, so the codes here are
 measured rather than inferred. Developed and tested against a Berbel Skyline
-Frame.
+Frame; BFB 5 (Model 751A) protocol, original-remote bridge, and local Web UI
+reverse engineered and contributed by [@derFrink](https://github.com/derFrink)
+([Berbel-Bridge-32](https://github.com/derFrink/Berbel-Bridge-32)) on a 2018
+Skyline Edge.
 
 > **Disclaimer:** This is an **unofficial**, independent project created through reverse engineering.
 > It is **not affiliated with, endorsed by, or connected to berbel Ablufttechnik GmbH**.
@@ -22,9 +26,9 @@ Frame.
 
 ## Features
 
-- **BLE Remote Emulation** - emulates the BFB 6bT, 8bT or 7bT, selected at build time
+- **BLE Remote Emulation** - emulates the BFB 5 (751A), 6bT, 8bT or 7bT, selected at build time
 - **Home Assistant Integration** - MQTT auto-discovery creates entities automatically
-- **Real-time Status Decoding** - reads the hood's status packets in both known frame layouts (lights, fan, position, afterrun)
+- **Real-time Status Decoding** - reads the hood's status packets in all known layouts (3-byte LED output report on BFB 5, 9- and 13-byte bitmask frames on 6bT/7bT/8bT)
 - **OTA Updates** - wireless firmware updates via ArduinoOTA
 - **NimBLE Stack** - ~100KB heap savings over Arduino BLE (Bluedroid), leaves room for WiFi + MQTT
 
@@ -32,6 +36,48 @@ Frame.
 
 Set `REMOTE_PROFILE` in `config.h` to the remote that came with your hood. It
 defaults to `REMOTE_BFB_6BT`, so an existing `config.h` keeps working unchanged.
+
+### BFB 5 (Model 751A), for ~2018 hoods
+
+Older hoods shipped with the **BFB 5** (type label "Model 751A", tested on a
+2018 Skyline Edge `BDL-115-SKE-2-W` by [@derFrink](https://github.com/derFrink))
+do **not** use the proprietary `f004` service. The BFB 5 is a pure BLE HID
+keyboard: button presses go out as standard 8-byte HID keyboard reports
+(report ID 2), and the hood reports its state back via the 3-byte LED output
+report that lights the keys on the original remote.
+
+Use the dedicated PlatformIO environments `esp32dev-bfb5` / `ota-bfb5`, which
+select `REMOTE_BFB_5` and set the GAP PPCP build flags required so the GATT
+handles match the original 751A (`0x24` for key input, `0x28` for LED output):
+
+```bash
+pio run -e esp32dev-bfb5 -t upload
+pio run -e ota-bfb5 -t upload
+```
+
+To also keep the **physical 751A remote** working alongside Home Assistant
+(`ENABLE_REMOTE_BRIDGE=1`), use the `esp32dev-bfb5-bridge` / `ota-bfb5-bridge`
+environments instead:
+
+```bash
+pio run -e esp32dev-bfb5-bridge -t upload
+pio run -e ota-bfb5-bridge -t upload
+```
+
+The **optional local Web UI** (`ENABLE_WEB_UI`) can be enabled independently on
+any profile/target via `config.h` (`#define ENABLE_WEB_UI true`) or
+`PLATFORMIO_BUILD_FLAGS="-DENABLE_WEB_UI=1"`. It serves an unauthenticated HTTP
+page at `http://<ip>/` (intended for trusted LANs only; POST endpoints require
+an `X-Requested-With` header to block browser CSRF). Both features are
+compile-time opt-in (`false` by default) so standard builds keep the smaller
+BLE-peripheral-only footprint without WebServer overhead.
+
+**Pairing a 2018 hood:** the hood pairs on power-up rather than via a button
+combination. Raise the hood all the way up first (power-cycling while lowered
+can clear its lift reference; if that happens, hold the grey button next to the
+filter under the cover until the hood reaches the top), flash and boot the ESP32
+(or press the **Haube koppeln** button in Home Assistant to re-pair), then turn
+the hood off and back on at the circuit breaker.
 
 ### BFB 6bT and BFB 8bT
 
@@ -102,12 +148,12 @@ same status offsets on one.
 > driving a Play over that characteristic destabilising the hood. Details in
 > [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md).
 
-### What a profile does not change
+### What the 6bT, 8bT and 7bT profiles do not change
 
-The identity this firmware presents to the hood stays the same for all three:
-the spoofed Texas Instruments MAC, the Device Information strings and the GATT
-device name. The real remotes differ in all three, and the profiles deliberately
-do not follow them.
+The identity this firmware presents to the hood stays the same for the 6bT, 8bT
+and 7bT profiles: the spoofed Texas Instruments MAC, the Device Information
+strings and the GATT device name. The real remotes differ in all three, and
+those profiles deliberately do not follow them.
 
 The reason is evidence. Skyline Edge owners already run this firmware with the
 current identity and reach their hoods, so it is known to work where a 7bT would
@@ -115,6 +161,10 @@ be the original. The identities of the 8bT and 7bT were read off remotes that
 were never paired to a hood here. Adopting them would trade a proven value for
 an unproven one, and the way that failure would surface is a user whose hood
 stops pairing.
+
+`REMOTE_BFB_5` is the exception: it uses the measured 751A identity (`Hood BLE`,
+ruwido PnP ID, 194-byte HID report map, fixed GATT handles), because that is
+what was tested on a 2018 Skyline Edge.
 
 ## Hardware Requirements
 
@@ -136,11 +186,13 @@ stops pairing.
 
    | Flag | Default | Set it when |
    |------|---------|-------------|
-   | `REMOTE_PROFILE` | `REMOTE_BFB_6BT` | Pick the remote that came with your hood: `REMOTE_BFB_6BT`, `REMOTE_BFB_8BT` or `REMOTE_BFB_7BT`. See [Which remote to emulate](#which-remote-to-emulate). |
+   | `REMOTE_PROFILE` | `REMOTE_BFB_6BT` | Pick the remote that came with your hood: `REMOTE_BFB_5` (build with `-e esp32dev-bfb5` / `-e ota-bfb5`), `REMOTE_BFB_6BT`, `REMOTE_BFB_8BT` or `REMOTE_BFB_7BT`. See [Which remote to emulate](#which-remote-to-emulate). |
    | `HOOD_HAS_LIFT` | `true` | Your hood has no lift ("Liftfunktion Heben/Senken"): set `false` to drop the Position, Hochfahren, Herunterfahren and Cover State entities. Renamed from `HOOD_HAS_COVER`, which still works but warns at compile time. |
    | `HOOD_HAS_MULTI_BUTTON` | `false` | You assigned something to the multifunction button in the Berbel app: set `true` to add a Multifunktion button that presses it. |
    | `HOOD_HAS_CEILING_LIGHT` | `false` | Your hood has a ceiling connection with effect lighting (a third lamp) **and** the multifunction button is assigned to toggle it: set `true` to add the Deckenlicht entity. Any other assignment needs `HOOD_HAS_MULTI_BUTTON` instead, see [The multifunction button](#the-multifunction-button). |
    | `ENABLE_LD2410` | `false` | You wired an HLK-LD2410 24 GHz mmWave presence sensor to UART1: set `true` (or use the `esp32c3-ld2410` / `ota-c3-ld2410` build environments) to publish presence, motion and distance entities to Home Assistant. See [Optional HLK-LD2410 presence radar](#optional-hlk-ld2410-presence-radar). |
+   | `ENABLE_REMOTE_BRIDGE` | `false` | `REMOTE_BFB_5` only: connect to the physical 751A remote as BLE central and forward its keys/LEDs to and from the hood. Requires `-e esp32dev-bfb5-bridge` / `-e ota-bfb5-bridge` (enables NimBLE central/observer roles and 2 connections). |
+   | `ENABLE_WEB_UI` | `false` | Serve an unauthenticated local HTTP Web UI at `http://<ip>/` for trusted LANs (status, button controls, live log, browser `.bin` upload, plus BFB 5 pairing and remote-bridge controls when enabled). Set `true` in `config.h` or pass `-DENABLE_WEB_UI=1` to any environment. |
 
 3. **Build and flash:**
    ```bash
@@ -212,7 +264,12 @@ All entities are created automatically via MQTT auto-discovery.
 | Farbtemperatur Deckenlicht | Button | Same for the Uplight *(`REMOTE_BFB_7BT` only)* |
 | Motion-Lights | Button | Switch the Motion-Lights on or off *(`REMOTE_BFB_7BT` only)* |
 | Motion-Lights weiterschalten | Button | Step to the next Motion-Light *(`REMOTE_BFB_7BT` only)* |
-| Status Raw | Sensor | Raw status frame as hex, 9 or 13 bytes (diagnostic) |
+| Haube koppeln | Button | Enter 2-minute BLE pairing mode *(`REMOTE_BFB_5` only)* |
+| Original-FB verbunden | Binary Sensor | Physical 751A remote BLE connection status (diagnostic) *(`ENABLE_REMOTE_BRIDGE` only)* |
+| Original-FB Akku | Sensor | Physical 751A remote battery level in % (diagnostic) *(`ENABLE_REMOTE_BRIDGE` only)* |
+| Original-FB koppeln | Button | Scan 2 minutes to pair the physical 751A remote *(`ENABLE_REMOTE_BRIDGE` only)* |
+| Original-FB Bridge | Switch | Enable or disable the physical 751A remote bridge *(`ENABLE_REMOTE_BRIDGE` only)* |
+| Status Raw | Sensor | Raw status frame as hex, 3 bytes (BFB 5) or 9/13 bytes (diagnostic) |
 | Remote Log | Switch | Mirror the firmware log to MQTT (diagnostic) |
 | Log | Sensor | Most recent firmware log line (diagnostic, disabled by default) |
 | Präsenz | Binary Sensor | Overall radar occupancy *(`ENABLE_LD2410` only)* |
@@ -369,8 +426,9 @@ A sync packet (all bytes `0x11`) is sent on connect and should be ignored.
 
 ### MAC Address OUI Filtering
 
-The hood only accepts connections from devices with a Texas Instruments OUI. Four
-remotes have been seen, carrying four different TI prefixes:
+The hood only accepts connections from devices with a Texas Instruments OUI. Five
+remotes have been seen, carrying five different TI prefixes:
+- `F0:45:DA:xx:xx:xx` (BFB 5 / 751A)
 - `88:01:F9:xx:xx:xx`
 - `30:AF:7E:xx:xx:xx`
 - `FC:DE:C5:xx:xx:xx` (BFB 8bT)
@@ -432,13 +490,18 @@ berbel-remote/
 ├── BerbelRemote/              # ESP32 firmware (PlatformIO)
 │   ├── src/
 │   │   ├── main.cpp              # Firmware: BLE/WiFi/MQTT wiring
-│   │   ├── berbel_protocol.h     # Pure protocol logic (unit-tested)
+│   │   ├── berbel_protocol.h     # Pure f004 protocol logic (unit-tested)
+│   │   ├── bfb5_protocol.h       # Pure BFB 5 / 751A HID protocol logic (unit-tested)
+│   │   ├── bfb5_remote_link.h    # Optional BFB 5 original-remote BLE central bridge
+│   │   ├── bfb5_remote_link.cpp  # Optional BFB 5 original-remote BLE central bridge
+│   │   ├── web_ui.h              # Optional local HTTP Web UI (ENABLE_WEB_UI)
 │   │   ├── ld2410_protocol.h     # Pure HLK-LD2410 frame parser (unit-tested)
-│   │   ├── remote_profile.h      # Which remote to emulate (6bT / 8bT / 7bT)
+│   │   ├── remote_profile.h      # Which remote to emulate (5 / 6bT / 8bT / 7bT)
 │   │   ├── config.example.h      # WiFi/MQTT config template
 │   │   └── config.h              # Your credentials (gitignored)
 │   ├── test/
-│   │   ├── test_protocol/        # Host-side Berbel protocol unit tests (Unity)
+│   │   ├── test_bfb5/            # Host-side BFB 5 / 751A protocol unit tests (Unity)
+│   │   ├── test_protocol/        # Host-side Berbel f004 protocol unit tests (Unity)
 │   │   └── test_ld2410/          # Host-side LD2410 parser unit tests (Unity)
 │   └── platformio.ini            # Build configuration
 ├── tools/
@@ -456,9 +519,10 @@ berbel-remote/
 ## Testing
 
 The reverse-engineered Berbel protocol logic (status decoding, fan/cover state,
-JSON parsing) lives in `src/berbel_protocol.h` and the HLK-LD2410 frame parser
-and publish throttling live in `src/ld2410_protocol.h` as dependency-free
-functions, so both can be unit-tested on the host without an ESP32:
+JSON parsing) lives in `src/berbel_protocol.h` and `src/bfb5_protocol.h`, and
+the HLK-LD2410 frame parser and publish throttling live in
+`src/ld2410_protocol.h` as dependency-free functions, so all three can be
+unit-tested on the host without an ESP32:
 
 ```bash
 cd BerbelRemote
@@ -476,6 +540,10 @@ CI runs both suites, a firmware compile check for every remote profile and
 every hood feature flag combination, on each push (see the tests badge at the
 top). The hardware I/O (BLE, WiFi, MQTT, OTA) is exercised on
 the device, not in CI.
+
+## Credits
+
+- **[@derFrink](https://github.com/derFrink)** and the [Berbel-Bridge-32](https://github.com/derFrink/Berbel-Bridge-32) project for reverse engineering the BFB 5 (Model 751A) protocol on a 2018 Skyline Edge, testing the integration on real hardware, and contributing the ideas and reference implementations for both the physical-remote BLE bridge (`ENABLE_REMOTE_BRIDGE`) and the local HTTP Web UI (`ENABLE_WEB_UI`).
 
 ## Contributing
 

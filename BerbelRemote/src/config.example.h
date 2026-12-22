@@ -23,8 +23,12 @@
 // Home Assistant; that choice is retained and survives a reboot.
 #define REMOTE_LOG_DEFAULT false
 
-// Which remote to emulate. Three exist and they do not share one vocabulary:
+// Which remote to emulate. Four exist across two BLE protocols:
 //
+//   REMOTE_BFB_5    13 keys, pure BLE HID keyboard, ~2018 hoods (Model 751A,
+//                   e.g. Skyline Edge BDL-115-SKE-2-W). Build with
+//                   `-e esp32dev-bfb5` / `-e ota-bfb5` so the GAP PPCP flags
+//                   line up the fixed GATT handles with the original 751A.
 //   REMOTE_BFB_6BT  13 keys, codes 0x01-0x0D (Art. 1090045, discontinued)
 //   REMOTE_BFB_8BT  the same 13 codes, the 6bT's replacement (Art. 1090093)
 //   REMOTE_BFB_7BT  19 keys, adds colour temperature per lamp, Motion-Lights
@@ -40,7 +44,9 @@
 // do not have, and points the Deckenlicht entity at the Uplight code 0x12
 // instead of the multifunction key. Those keys were read off a real 7bT but
 // never driven at a hood, so what a hood does with them is untested.
+#ifndef REMOTE_PROFILE
 #define REMOTE_PROFILE REMOTE_BFB_6BT
+#endif
 
 // Hood features
 // Set to false if your hood has no lift ("Liftfunktion Heben/Senken").
@@ -102,3 +108,19 @@
 // #define LD2410_DISTANCE_DEADBAND_CM 5
 // #define LD2410_ENERGY_DEADBAND 5
 // #define LD2410_TIMEOUT_MS 5000
+
+// Optional BLE central bridge to the physical BFB 5 (Model 751A) remote so it
+// keeps working alongside Home Assistant (REMOTE_BFB_5 only). Disabled by
+// default; requires NimBLE central + observer roles and MAX_CONNECTIONS >= 2
+// (use `-e esp32dev-bfb5-bridge` / `-e ota-bfb5-bridge`).
+#ifndef ENABLE_REMOTE_BRIDGE
+#define ENABLE_REMOTE_BRIDGE false
+#endif
+
+// Optional local HTTP Web UI (status, buttons, live log, firmware upload, plus
+// BFB 5 pairing and remote-bridge controls when enabled) at http://<ip>/.
+// Unauthenticated (for trusted LANs only). Disabled by default so standard
+// builds compile out WebServer.
+#ifndef ENABLE_WEB_UI
+#define ENABLE_WEB_UI false
+#endif
