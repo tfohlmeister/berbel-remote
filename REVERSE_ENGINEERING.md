@@ -348,12 +348,14 @@ the BLE roles:
 |---|---|---|
 | GATT server lives on | the remote | the hood |
 | The other side connects as | hood as central | app as central |
-| Status framing | bitmasks over 9 or 13 bytes | one byte per value |
+| Status framing | bitmasks over 9 or 13 bytes | one byte per value on `f006f006`, the 13-byte bitmask on `f006f005` (issue #3) |
 | What this firmware is | the server, a remote | nothing, it never connects |
 
-So the app cannot explain the remote protocol's status frames, and reading it
-tells us nothing new about them. For the button codes it is a genuine second
-source, because both channels carry the same vocabulary.
+So `f006f006` cannot explain the remote protocol's status frames, and reading it
+tells us nothing new about them. `f006f005` can: in issue #3 it shows the same
+13-byte bitmask for the fan steps, the cooktop light and the ceiling light. For
+the button codes the app is a genuine second source, because both channels carry
+the same vocabulary.
 
 ### The button codes, confirmed by the vendor
 
@@ -523,12 +525,13 @@ from byte [5] to byte [9].
 | [1] | 0x10 | Fan Stufe 3 | issue #3 and berbel-ha |
 | [2] | 0x01 | Fan Power | **a BFB 7bT's own LEDs** |
 | [2] | 0x08 | unknown; makes the Fan Power display blink | a BFB 7bT's own LEDs |
-| [2] | 0x10 | Oberlicht (upper light) | berbel-ha |
+| [2] | 0x10 | Oberlicht (upper light) | issue #3 (`0x06` sent by this firmware) and berbel-ha |
 | [4] | 0x10 | Unterlicht (cooktop light) | issue #3, berbel-ha, a BFB 7bT |
 | [4] | 0x01 | Cover moving up (retracting) | issue #3 |
 | [9] | 0x01 | Deckenlicht (ceiling connection light) | issue #3 |
 | [5] | 0x90 | Nachlauf (afterrun timer active) | berbel-ha |
 | [6] | 0x01 | Cover moving down (deploying) | issue #3 |
+| [11] | 0x01 | unknown, see below | seen in issues #3 and #11 |
 
 **Fan Power is `0x01`, not `0x09`.** It was the one field carried over from the
 9-byte layout with nothing to back it, and
@@ -580,9 +583,19 @@ a frame, which is the same decoding job this firmware does but not proof of what
 a hood *sends*. And a webcam does not see these LEDs reliably in daylight, so the
 reading is done by eye.
 
-In the frames measured so far, bytes [3], [7], [8] and the four extra bytes
-[10] to [12] were always `0x00`. Whether byte [3] behaves on this model as it
+In the frames measured so far, bytes [3], [7], [8], [10] and [12] were always
+`0x00`. Whether byte [3] behaves on this model as it
 does on the short frame (see below) has not been observed.
+
+What `byte[11] & 0x01` means is open. In
+[issue #3](https://github.com/tfohlmeister/berbel-remote/issues/3) it came and
+went while a real BFB 7bT was in use, independently of bytes [4] and [9] and with
+byte [2] at `0x00`; on that same hood `0x06` sets byte [2] and leaves byte [11]
+alone. [Issue #11](https://github.com/tfohlmeister/berbel-remote/issues/11)
+reports it for what its author calls the effect light. Neither names the key that
+was pressed. The best guess is the Effektbeleuchtung, set by something other than
+`0x06`: another key such as Motion-Lights (`0x16`), or the app. None of that is
+measured.
 
 **Open question:** why the two layouts exist, and how the original remote tells
 them apart. Its buttons light up in sync with the hood, so it decodes the same

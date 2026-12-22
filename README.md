@@ -130,9 +130,9 @@ setting `HOOD_HAS_CEILING_LIGHT` to `true` and adding `#define BTN_LIGHT_CEILING
 nothing needs changing on an existing install.
 
 Skyline Edge hoods also send a **13-byte status frame** instead of 9, which this
-firmware decodes. Every field in it has now been measured, Fan Power last, which
-turned out to sit on `byte[2] & 0x01` rather than the `0x09` this project long
-assumed. See [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for the table and
+firmware decodes. Fan Power in it turned out to sit on `byte[2] & 0x01` rather
+than the `0x09` this project long assumed, and what `byte[11] & 0x01` means is
+still open. See [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for the table and
 where each confirmation comes from.
 
 All of the hood-side findings were measured on a Skyline Edge **Play**. The Base
