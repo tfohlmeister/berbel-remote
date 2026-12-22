@@ -108,3 +108,19 @@
 // #define LD2410_DISTANCE_DEADBAND_CM 5
 // #define LD2410_ENERGY_DEADBAND 5
 // #define LD2410_TIMEOUT_MS 5000
+
+// Optional BLE central bridge to the physical BFB 5 (Model 751A) remote so it
+// keeps working alongside Home Assistant (REMOTE_BFB_5 only). Disabled by
+// default; requires NimBLE central + observer roles and MAX_CONNECTIONS >= 2
+// (use `-e esp32dev-bfb5-bridge` / `-e ota-bfb5-bridge`).
+#ifndef ENABLE_REMOTE_BRIDGE
+#define ENABLE_REMOTE_BRIDGE false
+#endif
+
+// Optional local HTTP Web UI (status, buttons, live log, firmware upload, plus
+// BFB 5 pairing and remote-bridge controls when enabled) at http://<ip>/.
+// Unauthenticated (for trusted LANs only). Disabled by default so standard
+// builds compile out WebServer.
+#ifndef ENABLE_WEB_UI
+#define ENABLE_WEB_UI false
+#endif

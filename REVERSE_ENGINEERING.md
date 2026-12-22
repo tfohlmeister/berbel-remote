@@ -450,10 +450,12 @@ variant out of `f006f001` first.
 ### Why this firmware does not speak it
 
 Reaching `f006` would mean being a central as well as a peripheral, holding a
-second connection in the opposite direction, and bonding with the hood. The
-build deliberately compiles the central and observer roles out
+second connection in the opposite direction, and bonding with the hood. Standard
+builds deliberately compile the central and observer roles out
 (`CONFIG_BT_NIMBLE_ROLE_CENTRAL_DISABLED`), which is a large part of why NimBLE
-fits at all.
+fits with plenty of headroom (only the opt-in `esp32dev-bfb5-bridge` /
+`ota-bfb5-bridge` environments enable central + observer for bridging a
+physical 751A remote).
 
 There is also a report of writes destabilising a hood. @jens-42 wrote that
 controlling a Skyline Edge Play over `f006f006` "frequently leads to crashes,

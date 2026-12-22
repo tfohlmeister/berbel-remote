@@ -55,6 +55,23 @@ pio run -e esp32dev-bfb5 -t upload
 pio run -e ota-bfb5 -t upload
 ```
 
+To also keep the **physical 751A remote** working alongside Home Assistant
+(`ENABLE_REMOTE_BRIDGE=1`), use the `esp32dev-bfb5-bridge` / `ota-bfb5-bridge`
+environments instead:
+
+```bash
+pio run -e esp32dev-bfb5-bridge -t upload
+pio run -e ota-bfb5-bridge -t upload
+```
+
+The **optional local Web UI** (`ENABLE_WEB_UI`) can be enabled independently on
+any profile/target via `config.h` (`#define ENABLE_WEB_UI true`) or
+`PLATFORMIO_BUILD_FLAGS="-DENABLE_WEB_UI=1"`. It serves an unauthenticated HTTP
+page at `http://<ip>/` (intended for trusted LANs only; POST endpoints require
+an `X-Requested-With` header to block browser CSRF). Both features are
+compile-time opt-in (`false` by default) so standard builds keep the smaller
+BLE-peripheral-only footprint without WebServer overhead.
+
 **Pairing a 2018 hood:** the hood pairs on power-up rather than via a button
 combination. Raise the hood all the way up first (power-cycling while lowered
 can clear its lift reference; if that happens, hold the grey button next to the
@@ -174,6 +191,8 @@ what was tested on a 2018 Skyline Edge.
    | `HOOD_HAS_MULTI_BUTTON` | `false` | You assigned something to the multifunction button in the Berbel app: set `true` to add a Multifunktion button that presses it. |
    | `HOOD_HAS_CEILING_LIGHT` | `false` | Your hood has a ceiling connection with effect lighting (a third lamp) **and** the multifunction button is assigned to toggle it: set `true` to add the Deckenlicht entity. Any other assignment needs `HOOD_HAS_MULTI_BUTTON` instead, see [The multifunction button](#the-multifunction-button). |
    | `ENABLE_LD2410` | `false` | You wired an HLK-LD2410 24 GHz mmWave presence sensor to UART1: set `true` (or use the `esp32c3-ld2410` / `ota-c3-ld2410` build environments) to publish presence, motion and distance entities to Home Assistant. See [Optional HLK-LD2410 presence radar](#optional-hlk-ld2410-presence-radar). |
+   | `ENABLE_REMOTE_BRIDGE` | `false` | `REMOTE_BFB_5` only: connect to the physical 751A remote as BLE central and forward its keys/LEDs to and from the hood. Requires `-e esp32dev-bfb5-bridge` / `-e ota-bfb5-bridge` (enables NimBLE central/observer roles and 2 connections). |
+   | `ENABLE_WEB_UI` | `false` | Serve an unauthenticated local HTTP Web UI at `http://<ip>/` for trusted LANs (status, button controls, live log, browser `.bin` upload, plus BFB 5 pairing and remote-bridge controls when enabled). Set `true` in `config.h` or pass `-DENABLE_WEB_UI=1` to any environment. |
 
 3. **Build and flash:**
    ```bash
@@ -246,6 +265,10 @@ All entities are created automatically via MQTT auto-discovery.
 | Motion-Lights | Button | Switch the Motion-Lights on or off *(`REMOTE_BFB_7BT` only)* |
 | Motion-Lights weiterschalten | Button | Step to the next Motion-Light *(`REMOTE_BFB_7BT` only)* |
 | Haube koppeln | Button | Enter 2-minute BLE pairing mode *(`REMOTE_BFB_5` only)* |
+| Original-FB verbunden | Binary Sensor | Physical 751A remote BLE connection status (diagnostic) *(`ENABLE_REMOTE_BRIDGE` only)* |
+| Original-FB Akku | Sensor | Physical 751A remote battery level in % (diagnostic) *(`ENABLE_REMOTE_BRIDGE` only)* |
+| Original-FB koppeln | Button | Scan 2 minutes to pair the physical 751A remote *(`ENABLE_REMOTE_BRIDGE` only)* |
+| Original-FB Bridge | Switch | Enable or disable the physical 751A remote bridge *(`ENABLE_REMOTE_BRIDGE` only)* |
 | Status Raw | Sensor | Raw status frame as hex, 3 bytes (BFB 5) or 9/13 bytes (diagnostic) |
 | Remote Log | Switch | Mirror the firmware log to MQTT (diagnostic) |
 | Log | Sensor | Most recent firmware log line (diagnostic, disabled by default) |
@@ -469,6 +492,9 @@ berbel-remote/
 │   │   ├── main.cpp              # Firmware: BLE/WiFi/MQTT wiring
 │   │   ├── berbel_protocol.h     # Pure f004 protocol logic (unit-tested)
 │   │   ├── bfb5_protocol.h       # Pure BFB 5 / 751A HID protocol logic (unit-tested)
+│   │   ├── bfb5_remote_link.h    # Optional BFB 5 original-remote BLE central bridge
+│   │   ├── bfb5_remote_link.cpp  # Optional BFB 5 original-remote BLE central bridge
+│   │   ├── web_ui.h              # Optional local HTTP Web UI (ENABLE_WEB_UI)
 │   │   ├── ld2410_protocol.h     # Pure HLK-LD2410 frame parser (unit-tested)
 │   │   ├── remote_profile.h      # Which remote to emulate (5 / 6bT / 8bT / 7bT)
 │   │   ├── config.example.h      # WiFi/MQTT config template

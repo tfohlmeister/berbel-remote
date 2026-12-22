@@ -160,6 +160,21 @@ void test_parse_status_raw_three_bytes(void) {
   TEST_ASSERT_EQUAL_HEX8(0x55, out[2]);
 }
 
+void test_is_remote_pairing_adv(void) {
+  uint8_t adv[sizeof(ADV_TEMPLATE)];
+  uint8_t len = 0;
+
+  buildAdvData(true, adv, &len);
+  TEST_ASSERT_TRUE(isRemotePairingAdv(adv, len));
+
+  buildAdvData(false, adv, &len);
+  TEST_ASSERT_FALSE(isRemotePairingAdv(adv, len));
+
+  // Malformed length byte must not crash or match
+  const uint8_t bad[] = {0x02, 0x01, 0x05, 0xFF, 0x09};
+  TEST_ASSERT_FALSE(isRemotePairingAdv(bad, sizeof(bad)));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_build_key_report_press);
@@ -175,5 +190,6 @@ int main(void) {
   RUN_TEST(test_next_lift_state);
   RUN_TEST(test_build_adv_data_pairing_and_normal);
   RUN_TEST(test_parse_status_raw_three_bytes);
+  RUN_TEST(test_is_remote_pairing_adv);
   return UNITY_END();
 }

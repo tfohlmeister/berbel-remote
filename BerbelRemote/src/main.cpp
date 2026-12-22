@@ -49,6 +49,7 @@
  *   - Log             (sensor)         Most recent firmware log line (diagnostic, disabled by default)
  *   - Praesenz / Bewegung / Stillstand (binary_sensor)  HLK-LD2410 presence (only with ENABLE_LD2410)
  *   - Erkennungs-/Bewegungs-/Stillstandsdistanz & Energie (sensor)  HLK-LD2410 telemetry (only with ENABLE_LD2410)
+ *   - Original-FB verbunden / Akku / koppeln / Bridge  BFB 5 remote bridge (only with ENABLE_REMOTE_BRIDGE)
  *
  * Critical requirements:
  * 1. MAC must use Texas Instruments OUI (88:01:F9 or 30:AF:7E)
@@ -71,18 +72,47 @@
 #include "remote_profile.h"
 #include "berbel_protocol.h"
 
+#ifndef ENABLE_REMOTE_BRIDGE
+#define ENABLE_REMOTE_BRIDGE false
+#endif
+
+#ifndef ENABLE_WEB_UI
+#define ENABLE_WEB_UI false
+#endif
+
+#if ENABLE_WEB_UI
+#include <WebServer.h>
+#include <Update.h>
+#include "web_ui.h"
+#endif
+
 #if defined(BFB5_BUILD_ENV) && REMOTE_PROFILE != REMOTE_BFB_5
-#error "esp32dev-bfb5 / ota-bfb5 built with a non-BFB5 REMOTE_PROFILE in config.h (wrap #define REMOTE_PROFILE in #ifndef REMOTE_PROFILE or set it to REMOTE_BFB_5)"
+#error "BFB 5 build env (esp32dev-bfb5 / ota-bfb5 / esp32dev-bfb5-bridge / ota-bfb5-bridge) built with a non-BFB5 REMOTE_PROFILE in config.h (wrap #define REMOTE_PROFILE in #ifndef REMOTE_PROFILE or set it to REMOTE_BFB_5)"
+#endif
+
+#if ENABLE_REMOTE_BRIDGE && !REMOTE_IS_HID_751A
+#error "ENABLE_REMOTE_BRIDGE is only supported with REMOTE_BFB_5 (Model 751A)"
+#endif
+
+#if ENABLE_REMOTE_BRIDGE && (defined(CONFIG_BT_NIMBLE_ROLE_CENTRAL_DISABLED) || \
+    defined(CONFIG_BT_NIMBLE_ROLE_OBSERVER_DISABLED) || \
+    !defined(CONFIG_BT_NIMBLE_MAX_CONNECTIONS) || CONFIG_BT_NIMBLE_MAX_CONNECTIONS < 2)
+#error "ENABLE_REMOTE_BRIDGE requires NimBLE central + observer roles and CONFIG_BT_NIMBLE_MAX_CONNECTIONS>=2 (use -e esp32dev-bfb5-bridge or -e ota-bfb5-bridge)"
 #endif
 
 #if REMOTE_IS_HID_751A
 #include "bfb5_protocol.h"
+#if ENABLE_REMOTE_BRIDGE
+#include "bfb5_remote_link.h"
+#else
+#include <nvs.h>
+#endif
 #include "nimble/nimble/host/services/gap/include/services/gap/ble_svc_gap.h"
 #include "nimble/nimble/host/services/gatt/include/services/gatt/ble_svc_gatt.h"
 
 #if !defined(MYNEWT_VAL_BLE_SVC_GAP_PPCP_MIN_CONN_INTERVAL) || \
     MYNEWT_VAL_BLE_SVC_GAP_PPCP_MIN_CONN_INTERVAL == 0
-#error "REMOTE_BFB_5 requires the GAP PPCP build flags so GATT handles match the 751A (use -e esp32dev-bfb5 or -e ota-bfb5)"
+#error "REMOTE_BFB_5 requires the GAP PPCP build flags so GATT handles match the 751A (use -e esp32dev-bfb5, -e ota-bfb5, -e esp32dev-bfb5-bridge, or -e ota-bfb5-bridge)"
 #endif
 
 // The 2018 hood closes the BLE link after ~100 s of idle. An all-zero HID key
@@ -288,6 +318,11 @@
 #if REMOTE_IS_HID_751A
 #define MQTT_CMD_PAIR       MQTT_BASE "/pair/set"
 #endif
+#define MQTT_REMOTE_STATE   MQTT_BASE "/remote/state"
+#if ENABLE_REMOTE_BRIDGE
+#define MQTT_CMD_REMOTE_PAIR   MQTT_BASE "/remote/pair/set"
+#define MQTT_CMD_REMOTE_ENABLE MQTT_BASE "/remote/enable/set"
+#endif
 #define MQTT_CMD_DEBUG      MQTT_BASE "/debug/send"
 #define MQTT_LOG            MQTT_BASE "/log"
 #define MQTT_LOG_STATE      MQTT_BASE "/log/state"
@@ -448,13 +483,22 @@ static volatile uint8_t logTail = 0;    // next slot to publish
 static volatile uint16_t logDropped = 0;
 static portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
 
+#if ENABLE_WEB_UI
+#define WEB_LOG_LINES 48
+#define WEB_LOG_LEN   180
+static char webLogLines[WEB_LOG_LINES][WEB_LOG_LEN];
+static volatile uint32_t webLogSeq = 0;
+#endif
+
 class LogStream : public Print {
 public:
   size_t write(uint8_t c) override { return write(&c, 1); }
 
   size_t write(const uint8_t* data, size_t len) override {
     Serial.write(data, len);
+#if !ENABLE_WEB_UI
     if (!remoteLogEnabled) return len;
+#endif
 
     // A log line is often several write() calls and the lock is released
     // between them, so close the pending line whenever the writer changes.
@@ -493,12 +537,20 @@ private:
   void queueLine() {
     if (m_partialLen == 0) return;
     m_partial[m_partialLen] = '\0';
-    uint8_t next = (logHead + 1) % LOG_QUEUE_SIZE;
-    if (next == logTail) {
-      logDropped++;
-    } else {
-      memcpy(logLines[logHead], m_partial, m_partialLen + 1);
-      logHead = next;
+#if ENABLE_WEB_UI
+    size_t copyLen = m_partialLen < WEB_LOG_LEN - 1 ? m_partialLen : WEB_LOG_LEN - 1;
+    memcpy(webLogLines[webLogSeq % WEB_LOG_LINES], m_partial, copyLen);
+    webLogLines[webLogSeq % WEB_LOG_LINES][copyLen] = '\0';
+    webLogSeq++;
+#endif
+    if (remoteLogEnabled) {
+      uint8_t next = (logHead + 1) % LOG_QUEUE_SIZE;
+      if (next == logTail) {
+        logDropped++;
+      } else {
+        memcpy(logLines[logHead], m_partial, m_partialLen + 1);
+        logHead = next;
+      }
     }
     m_partialLen = 0;
   }
@@ -571,7 +623,7 @@ static uint8_t raw_adv_data[] = {
 // ============================================================================
 bool sendButton(uint8_t code, const char* name, uint16_t holdMs = BTN_HOLD_MS);
 void processHoodStatus();
-void queueButton(uint8_t code, const char* name, uint16_t holdMs = BTN_HOLD_MS);
+bool queueButton(uint8_t code, const char* name, uint16_t holdMs = BTN_HOLD_MS);
 void processCmdQueue();
 void publishState();
 void publishDiscovery();
@@ -1016,14 +1068,45 @@ static void writeAuthPayloadTimeout(uint16_t connHandle, uint16_t timeout10ms) {
              (unsigned)timeout10ms * 10, rc);
 }
 
+#if !ENABLE_REMOTE_BRIDGE
+// When downgrading from a bridge build to a standard BFB 5 build, the physical
+// remote's bond can still sit in NimBLE's store. Read the NVS entry once at
+// boot so hood bond lookup skips it instead of mistaking it for the hood.
+static bool hasLegacyRemoteAddr = false;
+static ble_addr_t legacyRemoteAddr = {};
+
+static void loadLegacyRemoteAddr() {
+  nvs_handle_t h;
+  if (nvs_open("fbridge", NVS_READONLY, &h) != ESP_OK) return;
+  size_t len = sizeof(legacyRemoteAddr);
+  if (nvs_get_blob(h, "addr", &legacyRemoteAddr, &len) == ESP_OK &&
+      len == sizeof(legacyRemoteAddr)) {
+    hasLegacyRemoteAddr = true;
+  }
+  nvs_close(h);
+}
+
+static bool isStoredRemotePeer(const ble_addr_t& addr) {
+  return hasLegacyRemoteAddr && ble_addr_cmp(&addr, &legacyRemoteAddr) == 0;
+}
+#else
+static bool isStoredRemotePeer(const ble_addr_t& addr) {
+  return rlink::isRemote(addr);
+}
+#endif
+
 static bool getBondedHood(ble_addr_t* out) {
   ble_addr_t peers[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
   int n = 0;
   if (ble_store_util_bonded_peers(peers, &n, MYNEWT_VAL(BLE_STORE_MAX_BONDS)) != 0 || n <= 0) {
     return false;
   }
-  if (out) *out = peers[0];
-  return true;
+  for (int i = 0; i < n; i++) {
+    if (isStoredRemotePeer(peers[i])) continue;
+    if (out) *out = peers[i];
+    return true;
+  }
+  return false;
 }
 
 static void pruneOtherBonds(const ble_addr_t& keep) {
@@ -1031,11 +1114,40 @@ static void pruneOtherBonds(const ble_addr_t& keep) {
   int n = 0;
   if (ble_store_util_bonded_peers(peers, &n, MYNEWT_VAL(BLE_STORE_MAX_BONDS)) != 0) return;
   for (int i = 0; i < n; i++) {
+    if (isStoredRemotePeer(peers[i])) continue;
     if (ble_addr_cmp(&peers[i], &keep) != 0) {
       ble_store_util_delete_peer(&peers[i]);
     }
   }
 }
+
+#if ENABLE_WEB_UI
+static int countHoodBonds() {
+  ble_addr_t peers[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
+  int n = 0;
+  if (ble_store_util_bonded_peers(peers, &n, MYNEWT_VAL(BLE_STORE_MAX_BONDS)) != 0) return 0;
+  int count = 0;
+  for (int i = 0; i < n; i++) {
+    if (!isStoredRemotePeer(peers[i])) count++;
+  }
+  return count;
+}
+
+static void deleteHoodBonds() {
+  ble_addr_t peers[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
+  int n = 0;
+  if (ble_store_util_bonded_peers(peers, &n, MYNEWT_VAL(BLE_STORE_MAX_BONDS)) != 0) return;
+  for (int i = 0; i < n; i++) {
+    if (isStoredRemotePeer(peers[i])) continue;
+    ble_store_util_delete_peer(&peers[i]);
+  }
+  if (deviceConnected && hoodConnHandle != BLE_HS_CONN_HANDLE_NONE) {
+    ble_gap_terminate(hoodConnHandle, BLE_ERR_REM_USER_CONN_TERM);
+  } else {
+    lastAdvReassert = 0;
+  }
+}
+#endif
 
 static int bfb5GapEvent(ble_gap_event* event, void* arg) {
   ble_gap_conn_desc desc;
@@ -1082,12 +1194,14 @@ static int bfb5GapEvent(ble_gap_event* event, void* arg) {
     case BLE_GAP_EVENT_DISCONNECT:
       logGapStatus("Disconnect", event->disconnect.reason);
       portENTER_CRITICAL(&statusMux);
-      deviceConnected = false;
-      keySubscribed = false;
-      hoodConnHandle = BLE_HS_CONN_HANDLE_NONE;
-      connGuardNew = false;
+      if (event->disconnect.conn.conn_handle == hoodConnHandle) {
+        deviceConnected = false;
+        keySubscribed = false;
+        hoodConnHandle = BLE_HS_CONN_HANDLE_NONE;
+        connGuardNew = false;
+        lastBurstAt = 0;
+      }
       portEXIT_CRITICAL(&statusMux);
-      lastBurstAt = 0;
       lastAdvReassert = 0;
       break;
 
@@ -1154,6 +1268,11 @@ void startAdvertising() {
   advBurst = false;
   if (!pairing && hasBond &&
       (burstRequested || lastBurstAt == 0 || millis() - lastBurstAt >= ADV_BURST_PERIOD_MS)) {
+#if ENABLE_REMOTE_BRIDGE
+    // Pause central scanning before high-duty directed advertising; overlapping
+    // the two can stall the ESP32 BLE scanner.
+    rlink::stopScan();
+#endif
     ble_gap_adv_params hp = {};
     hp.conn_mode = BLE_GAP_CONN_MODE_DIR;
     hp.disc_mode = BLE_GAP_DISC_MODE_NON;
@@ -1231,6 +1350,104 @@ static bool notifyKeyReport(const uint8_t report[bfb5::KEY_REPORT_LEN]) {
   }
   return true;
 }
+
+#if ENABLE_REMOTE_BRIDGE
+static bool remoteKeyDown = false;
+static bool remoteReleaseNeeded = false;
+
+struct RemoteKeyEvent {
+  uint8_t code;
+  bool sent;
+};
+#define REMOTE_KEY_QUEUE_SIZE 8
+static RemoteKeyEvent remoteKeyQueue[REMOTE_KEY_QUEUE_SIZE];
+static volatile uint8_t remoteKeyHead = 0;
+static volatile uint8_t remoteKeyTail = 0;
+
+// Called in the NimBLE host task for every 8-byte key report from the physical
+// 751A remote. Forwards immediately while the hood link is ready so long
+// presses and key combinations behave identically to direct pairing.
+static void forwardRemoteKey(const uint8_t* report, uint16_t len) {
+  if (len != bfb5::KEY_REPORT_LEN) return;
+  bool sent = false;
+  if (deviceConnected && keySubscribed && hoodConnHandle != BLE_HS_CONN_HANDLE_NONE) {
+    sent = notifyKeyReport(report);
+  }
+  bool pressed = false;
+  for (uint16_t i = 2; i < len; i++) pressed |= report[i] != 0;
+
+  portENTER_CRITICAL(&statusMux);
+  if (pressed) {
+    if (sent) {
+      remoteKeyDown = true;
+      remoteReleaseNeeded = false;
+    }
+  } else if (remoteKeyDown) {
+    if (sent) {
+      remoteKeyDown = false;
+      remoteReleaseNeeded = false;
+    } else {
+      // Release notification failed (e.g. mbuf exhaustion); retry from loop().
+      remoteReleaseNeeded = true;
+    }
+  }
+  uint8_t next = (remoteKeyHead + 1) % REMOTE_KEY_QUEUE_SIZE;
+  if (next != remoteKeyTail) {
+    remoteKeyQueue[remoteKeyHead] = {report[2], sent};
+    remoteKeyHead = next;
+  }
+  portEXIT_CRITICAL(&statusMux);
+}
+
+static void processRemoteKeys() {
+  while (true) {
+    RemoteKeyEvent ev;
+    portENTER_CRITICAL(&statusMux);
+    if (remoteKeyHead == remoteKeyTail) {
+      portEXIT_CRITICAL(&statusMux);
+      return;
+    }
+    ev = remoteKeyQueue[remoteKeyTail];
+    remoteKeyTail = (remoteKeyTail + 1) % REMOTE_KEY_QUEUE_SIZE;
+    portEXIT_CRITICAL(&statusMux);
+
+    if (ev.code == 0) continue;  // key release
+    if (ev.sent) {
+      Log.printf("[FB] Forwarded key 0x%02X to hood\n", ev.code);
+    } else {
+      char name[16];
+      snprintf(name, sizeof(name), "FB 0x%02X", ev.code);
+      queueButton(ev.code, name);
+    }
+  }
+}
+
+static void publishRemoteState(bool force) {
+  static int8_t lastConn = -1;
+  static int lastBattery = -2;
+  static int8_t lastEnabled = -1;
+  int8_t conn = rlink::ready() ? 1 : 0;
+  int battery = rlink::battery();
+  int8_t en = rlink::enabled() ? 1 : 0;
+  if (!force && conn == lastConn && battery == lastBattery && en == lastEnabled) return;
+  if (!mqtt.connected()) return;
+  char json[96];
+  if (battery >= 0) {
+    snprintf(json, sizeof(json),
+             "{\"conn\":\"%s\",\"battery\":%d,\"enabled\":\"%s\"}",
+             conn ? "ON" : "OFF", battery, en ? "ON" : "OFF");
+  } else {
+    snprintf(json, sizeof(json),
+             "{\"conn\":\"%s\",\"battery\":null,\"enabled\":\"%s\"}",
+             conn ? "ON" : "OFF", en ? "ON" : "OFF");
+  }
+  if (mqtt.publish(MQTT_REMOTE_STATE, json, true)) {
+    lastConn = conn;
+    lastBattery = battery;
+    lastEnabled = en;
+  }
+}
+#endif
 #endif
 
 // ============================================================================
@@ -1285,8 +1502,16 @@ bool sendButton(uint8_t code, const char* name, uint16_t holdMs) {
   pNotifyChar->setValue(release, 2);
   pNotifyChar->notify();
 #else
-  uint8_t releaseReport[bfb5::KEY_REPORT_LEN] = {0};
-  notifyKeyReport(releaseReport);
+  bool skipRelease = false;
+#if ENABLE_REMOTE_BRIDGE
+  portENTER_CRITICAL(&statusMux);
+  skipRelease = remoteKeyDown;
+  portEXIT_CRITICAL(&statusMux);
+#endif
+  if (!skipRelease) {
+    uint8_t releaseReport[bfb5::KEY_REPORT_LEN] = {0};
+    notifyKeyReport(releaseReport);
+  }
 #endif
   return true;
 }
@@ -1294,11 +1519,11 @@ bool sendButton(uint8_t code, const char* name, uint16_t holdMs) {
 // ============================================================================
 // Command Queue (space out BLE commands for reliability)
 // ============================================================================
-void queueButton(uint8_t code, const char* name, uint16_t holdMs) {
+bool queueButton(uint8_t code, const char* name, uint16_t holdMs) {
   int next = (cmdQueueHead + 1) % CMD_QUEUE_SIZE;
   if (next == cmdQueueTail) {
     Log.printf("[CMD] Queue full, dropping: %s\n", name);
-    return;
+    return false;
   }
 #if REMOTE_IS_HID_751A
   if (!deviceConnected) {
@@ -1314,6 +1539,7 @@ void queueButton(uint8_t code, const char* name, uint16_t holdMs) {
   cmdQueueHead = next;
   int pending = (cmdQueueHead - cmdQueueTail + CMD_QUEUE_SIZE) % CMD_QUEUE_SIZE;
   Log.printf("[CMD] Queued: %s (0x%02X), pending: %d\n", name, code, pending);
+  return true;
 }
 
 void processCmdQueue() {
@@ -1331,6 +1557,12 @@ void processCmdQueue() {
   }
   if (cmdQueueHead == cmdQueueTail) return;
   if (!deviceConnected || !keySubscribed) return;
+#if ENABLE_REMOTE_BRIDGE
+  portENTER_CRITICAL(&statusMux);
+  bool held = remoteKeyDown || remoteReleaseNeeded;
+  portEXIT_CRITICAL(&statusMux);
+  if (held) return;  // do not overwrite a held physical remote key
+#endif
 #endif
 
   unsigned long sendNow = millis();
@@ -1396,7 +1628,13 @@ void processHoodStatus() {
                (unsigned)statusLen);
     return;
   }
-  if (bfb5::isLampTest(statusSnap)) {
+  bool lampTest = bfb5::isLampTest(statusSnap);
+#if ENABLE_REMOTE_BRIDGE
+  // Forward LED reports (including the AA AA AA lamp test) to the physical
+  // remote so its key LEDs mirror the hood, caching only real status frames.
+  rlink::sendLeds(statusSnap, !lampTest);
+#endif
+  if (lampTest) {
     Log.println("[HOOD] Lamp test ignored");
     return;
   }
@@ -1657,6 +1895,13 @@ void cleanupOldDiscovery() {
 #if !REMOTE_IS_HID_751A
     "homeassistant/button/berbel_hood/pair/config",
 #endif
+#if !ENABLE_REMOTE_BRIDGE
+    "homeassistant/binary_sensor/berbel_hood/remote_connected/config",
+    "homeassistant/sensor/berbel_hood/remote_battery/config",
+    "homeassistant/button/berbel_hood/remote_pair/config",
+    "homeassistant/switch/berbel_hood/remote_enable/config",
+    MQTT_REMOTE_STATE,
+#endif
     nullptr
   };
   for (int i = 0; oldTopics[i] != nullptr; i++) {
@@ -1889,6 +2134,49 @@ void publishDiscovery() {
     "\"cmd_t\":\"" MQTT_CMD_PAIR "\","
     "\"ent_cat\":\"config\","
     "\"ic\":\"mdi:bluetooth-connect\""
+  );
+#endif
+
+#if ENABLE_REMOTE_BRIDGE
+  publishDiscoveryMsg(
+    "homeassistant/binary_sensor/berbel_hood/remote_connected/config",
+    "\"name\":\"Original-FB verbunden\","
+    "\"uniq_id\":\"berbel_remote_connected\","
+    "\"stat_t\":\"" MQTT_REMOTE_STATE "\","
+    "\"val_tpl\":\"{{ value_json.conn }}\","
+    "\"dev_cla\":\"connectivity\","
+    "\"ent_cat\":\"diagnostic\""
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/sensor/berbel_hood/remote_battery/config",
+    "\"name\":\"Original-FB Akku\","
+    "\"uniq_id\":\"berbel_remote_battery\","
+    "\"stat_t\":\"" MQTT_REMOTE_STATE "\","
+    "\"val_tpl\":\"{{ value_json.battery }}\","
+    "\"dev_cla\":\"battery\","
+    "\"unit_of_meas\":\"%\","
+    "\"ent_cat\":\"diagnostic\""
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/button/berbel_hood/remote_pair/config",
+    "\"name\":\"Original-FB koppeln\","
+    "\"uniq_id\":\"berbel_remote_pair\","
+    "\"cmd_t\":\"" MQTT_CMD_REMOTE_PAIR "\","
+    "\"ent_cat\":\"config\","
+    "\"ic\":\"mdi:remote\""
+  );
+
+  publishDiscoveryMsg(
+    "homeassistant/switch/berbel_hood/remote_enable/config",
+    "\"name\":\"Original-FB Bridge\","
+    "\"uniq_id\":\"berbel_remote_enable\","
+    "\"stat_t\":\"" MQTT_REMOTE_STATE "\","
+    "\"val_tpl\":\"{{ value_json.enabled }}\","
+    "\"cmd_t\":\"" MQTT_CMD_REMOTE_ENABLE "\","
+    "\"ent_cat\":\"config\","
+    "\"ic\":\"mdi:remote\""
   );
 #endif
 
@@ -2150,6 +2438,14 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       Log.printf("[MQTT] Nachlauf already %s, skipping\n", msg);
       return;
     }
+#if REMOTE_IS_HID_751A
+    // On the 751A, F8 (KEY_NACHLAUF) does not cancel an active afterrun; only
+    // Power ends it (verified on 2018 Skyline Edge).
+    if (!wantOn) {
+      queueButton(BTN_POWER, "Power Off");
+      return;
+    }
+#endif
     queueButton(BTN_TIMER, "Timer");
   }
   // Fan preset - check if already at target speed
@@ -2193,10 +2489,22 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     publishRadarAvailability(ld2410Valid);
     publishRadarState();
 #endif
+#if ENABLE_REMOTE_BRIDGE
+    publishRemoteState(true);
+#endif
   }
 #if REMOTE_IS_HID_751A
   else if (t == MQTT_CMD_PAIR) {
     enterPairingMode();
+  }
+#endif
+#if ENABLE_REMOTE_BRIDGE
+  else if (t == MQTT_CMD_REMOTE_PAIR) {
+    rlink::startPairing();
+  }
+  else if (t == MQTT_CMD_REMOTE_ENABLE) {
+    rlink::setEnabled(strcmp(msg, "ON") == 0);
+    publishRemoteState(true);
   }
 #endif
   // Remote logging on/off
@@ -2322,6 +2630,10 @@ void mqttReconnect() {
 #if REMOTE_IS_HID_751A
     mqtt.subscribe(MQTT_CMD_PAIR);
 #endif
+#if ENABLE_REMOTE_BRIDGE
+    mqtt.subscribe(MQTT_CMD_REMOTE_PAIR);
+    mqtt.subscribe(MQTT_CMD_REMOTE_ENABLE);
+#endif
     mqtt.subscribe(MQTT_CMD_DEBUG);
     mqtt.subscribe(MQTT_CMD_LOG);
     mqtt.subscribe("homeassistant/status");
@@ -2343,10 +2655,226 @@ void mqttReconnect() {
     publishRadarAvailability(ld2410Valid);
     publishRadarState();
 #endif
+#if ENABLE_REMOTE_BRIDGE
+    publishRemoteState(true);
+#endif
   } else {
     Log.printf("[MQTT] Failed, rc=%d\n", mqtt.state());
   }
 }
+
+#if ENABLE_WEB_UI
+// ============================================================================
+// Optional Web UI (http://<ip>/)
+// ============================================================================
+WebServer web(80);
+bool webRoutesReady = false;
+bool webStarted = false;
+static bool webUpdateOk = false;
+
+static bool requireWebPostHeader() {
+  if (web.header("X-Requested-With") == "1") return true;
+  web.send(403, "text/plain", "Missing X-Requested-With header");
+  return false;
+}
+
+static void jsonEscape(String& out, const char* s) {
+  out += '"';
+  for (; *s; s++) {
+    char c = *s;
+    if (c == '"' || c == '\\') { out += '\\'; out += c; }
+    else if ((uint8_t)c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+    else out += c;
+  }
+  out += '"';
+}
+
+static void webState() {
+  String j;
+  j.reserve(1024);
+  j += "{\"profile\":"; jsonEscape(j, REMOTE_NAME);
+  j += ",\"is_bfb5\":"; j += REMOTE_IS_HID_751A ? "true" : "false";
+  j += ",\"ble\":"; j += deviceConnected ? "true" : "false";
+  j += ",\"fan\":"; jsonEscape(j, berbel::fanPresetName(hood.fanSpeed));
+  j += ",\"light_up\":"; j += hood.lightUp ? "true" : "false";
+  j += ",\"light_down\":"; j += hood.lightDown ? "true" : "false";
+  j += ",\"nachlauf\":"; j += hood.nachlauf ? "true" : "false";
+#if HOOD_HAS_LIFT
+  j += ",\"lift\":"; jsonEscape(j, hood.position);
+#else
+  j += ",\"lift\":\"-\"";
+#endif
+  j += ",\"mqtt\":"; j += mqtt.connected() ? "true" : "false";
+  j += ",\"wifi_rssi\":"; j += WiFi.RSSI();
+  j += ",\"ip\":"; jsonEscape(j, WiFi.localIP().toString().c_str());
+  j += ",\"uptime\":"; j += millis() / 1000;
+  j += ",\"heap\":"; j += esp_get_free_heap_size();
+#if REMOTE_IS_HID_751A
+  j += ",\"pairing\":"; j += pairingMode ? "true" : "false";
+  j += ",\"bonds\":"; j += countHoodBonds();
+  char rawHex[bfb5::LED_REPORT_LEN * 3 + 1] = "";
+  bool hasValidLeds = hoodStateValid && hood.rawLen == bfb5::LED_REPORT_LEN;
+  if (hasValidLeds) {
+    berbel::formatStatusRaw(hood.raw, bfb5::LED_REPORT_LEN, rawHex, sizeof(rawHex));
+  }
+  j += ",\"raw\":"; jsonEscape(j, rawHex);
+  j += ",\"leds\":[";
+  for (uint8_t i = 0; i < bfb5::LED_COUNT; i++) {
+    uint8_t st = hasValidLeds ? bfb5::ledField(hood.raw, i) : 1;  // 1 = HID Indicator Off
+    if (i) j += ',';
+    j += st;
+  }
+  j += "]";
+#endif
+#if ENABLE_REMOTE_BRIDGE
+  rlink::appendJson(j);
+#endif
+  j += "}";
+  web.send(200, "application/json", j);
+}
+
+static void webLog() {
+  uint32_t since = web.hasArg("since") ? strtoul(web.arg("since").c_str(), nullptr, 10) : 0;
+  uint32_t seq = webLogSeq;
+  if (since > seq) since = 0;
+  if (seq - since > WEB_LOG_LINES) since = seq - WEB_LOG_LINES;
+  String j;
+  j.reserve(4096);
+  j += "{\"seq\":"; j += seq; j += ",\"lines\":[";
+  char line[WEB_LOG_LEN];
+  for (uint32_t i = since; i < seq; i++) {
+    portENTER_CRITICAL(&logMux);
+    memcpy(line, webLogLines[i % WEB_LOG_LINES], WEB_LOG_LEN);
+    portEXIT_CRITICAL(&logMux);
+    line[WEB_LOG_LEN - 1] = '\0';
+    if (i != since) j += ',';
+    jsonEscape(j, line);
+  }
+  j += "]}";
+  web.send(200, "application/json", j);
+}
+
+static void webKey() {
+  if (!requireWebPostHeader()) return;
+  long code = web.hasArg("c") ? strtol(web.arg("c").c_str(), nullptr, 16) : 0;
+  long hold = web.hasArg("hold") ? web.arg("hold").toInt() : BTN_HOLD_MS;
+  if (code < 1 || code > 0xFF || hold < 1 || hold > BTN_HOLD_MAX_MS) {
+    web.send(400, "text/plain", "Invalid key code or hold time");
+    return;
+  }
+#if !REMOTE_IS_HID_751A
+  if (!deviceConnected) {
+    web.send(409, "text/plain", "Hood not connected");
+    return;
+  }
+#endif
+  char name[16];
+  snprintf(name, sizeof(name), "Web 0x%02lX", code);
+  if (!queueButton((uint8_t)code, name, (uint16_t)hold)) {
+    web.send(503, "text/plain", "Command queue full");
+    return;
+  }
+  char reply[48];
+  snprintf(reply, sizeof(reply), "Queued 0x%02lX (%ld ms)", code, hold);
+  web.send(200, "text/plain", reply);
+}
+
+static void setupWebRoutes() {
+  if (webRoutesReady) return;
+  const char* headerKeys[] = {"X-Requested-With"};
+  web.collectHeaders(headerKeys, 1);
+  web.on("/", HTTP_GET, []() { web.send_P(200, "text/html", INDEX_HTML); });
+  web.on("/api/state", HTTP_GET, webState);
+  web.on("/api/log", HTTP_GET, webLog);
+  web.on("/api/key", HTTP_POST, webKey);
+#if REMOTE_IS_HID_751A
+  web.on("/api/pairing", HTTP_POST, []() {
+    if (!requireWebPostHeader()) return;
+    enterPairingMode();
+    web.send(200, "text/plain", "Pairing mode started (2 min)");
+  });
+  web.on("/api/unpair", HTTP_POST, []() {
+    if (!requireWebPostHeader()) return;
+    deleteHoodBonds();
+    web.send(200, "text/plain", "Hood bond cleared");
+  });
+#endif
+#if ENABLE_REMOTE_BRIDGE
+  web.on("/api/fb", HTTP_POST, []() {
+    if (!requireWebPostHeader()) return;
+    if (web.hasArg("pair")) {
+      rlink::startPairing();
+      web.send(200, "text/plain", "Scanning 2 min for remote (hold \"1\" + \"P\" > 3 s)");
+    } else if (web.hasArg("unpair")) {
+      rlink::unpair();
+      publishRemoteState(true);
+      web.send(200, "text/plain", "Remote bond cleared");
+    } else if (web.hasArg("on")) {
+      rlink::setEnabled(web.arg("on") == "1");
+      publishRemoteState(true);
+      web.send(200, "text/plain", rlink::enabled() ? "Remote bridge enabled" : "Remote bridge disabled");
+    } else if (web.hasArg("mode")) {
+      long m = web.arg("mode").toInt();
+      long win = web.hasArg("win") ? web.arg("win").toInt() : 30;
+      long itvl = web.hasArg("itvl") ? web.arg("itvl").toInt() : 150;
+      if (m < 0 || m > 1 || win < 3 || itvl < win || itvl > 10000) {
+        web.send(400, "text/plain", "Invalid scan parameters (mode 0/1, 3 <= win <= itvl <= 10000)");
+        return;
+      }
+      rlink::setScan((uint8_t)m, (uint16_t)win, (uint16_t)itvl);
+      web.send(200, "text/plain", "Scan parameters updated");
+    } else {
+      web.send(400, "text/plain", "Specify pair, unpair, on, or mode");
+    }
+  });
+#endif
+  web.on("/api/update", HTTP_POST, []() {
+    if (!requireWebPostHeader()) return;
+    bool ok = webUpdateOk && web.upload().totalSize > 0;
+    webUpdateOk = false;
+    if (!ok || Update.hasError()) {
+      esp_coex_preference_set(ESP_COEX_PREFER_BT);
+      if (Update.hasError()) {
+        web.send(500, "text/plain", String("Update failed: ") + Update.errorString());
+      } else {
+        web.send(400, "text/plain", "No firmware uploaded");
+      }
+    } else {
+      web.send(200, "text/plain", "Update OK - rebooting...");
+      delay(300);
+      ESP.restart();
+    }
+  }, []() {
+    if (web.header("X-Requested-With") != "1") return;
+    HTTPUpload& up = web.upload();
+    if (up.status == UPLOAD_FILE_START) {
+      webUpdateOk = false;
+      Log.printf("[WEB] OTA upload start: %s\n", up.filename.c_str());
+      esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+        Log.printf("[WEB] Update.begin failed: %s\n", Update.errorString());
+      }
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+      if (Update.isRunning() && Update.write(up.buf, up.currentSize) != up.currentSize) {
+        Log.printf("[WEB] Update.write failed: %s\n", Update.errorString());
+      }
+    } else if (up.status == UPLOAD_FILE_END) {
+      if (Update.isRunning() && Update.end(true)) {
+        webUpdateOk = true;
+        Log.printf("[WEB] OTA upload finished (%u bytes)\n", up.totalSize);
+      } else {
+        Log.printf("[WEB] Update.end failed: %s\n", Update.errorString());
+      }
+    } else if (up.status == UPLOAD_FILE_ABORTED) {
+      webUpdateOk = false;
+      Update.abort();
+      esp_coex_preference_set(ESP_COEX_PREFER_BT);
+      Log.println("[WEB] OTA upload aborted");
+    }
+  });
+  webRoutesReady = true;
+}
+#endif
 
 // ============================================================================
 // Setup
@@ -2496,6 +3024,9 @@ void setup() {
   NimBLEDevice::setPower(ESP_PWR_LVL_P9, ESP_BLE_PWR_TYPE_ADV);
   NimBLEDevice::setPower(ESP_PWR_LVL_P9, ESP_BLE_PWR_TYPE_SCAN);
   NimBLEDevice::setPower(ESP_PWR_LVL_P9, ESP_BLE_PWR_TYPE_CONN_HDL0);
+#if ENABLE_REMOTE_BRIDGE
+  NimBLEDevice::setPower(ESP_PWR_LVL_P9, ESP_BLE_PWR_TYPE_CONN_HDL1);
+#endif
 
   // Security: Legacy Pairing, Just Works, bonding, LTK only (no IRK)
   NimBLEDevice::setSecurityAuth(BLE_SM_PAIR_AUTHREQ_BOND);
@@ -2540,6 +3071,11 @@ void setup() {
   checkHandle("Keyboard Input", keyInValHandle, EXPECTED_KEY_IN_HANDLE);
   checkHandle("LED Output", ledOutValHandle, EXPECTED_LED_OUT_HANDLE);
   checkHandle("Vendor Output", vendorOutValHandle, EXPECTED_VENDOR_OUT_HANDLE);
+#if ENABLE_REMOTE_BRIDGE
+  rlink::setup(Log, forwardRemoteKey);
+#else
+  loadLegacyRemoteAddr();
+#endif
 #endif
 
   // Start advertising with raw data
@@ -2614,6 +3150,12 @@ void loop() {
         ArduinoOTA.end();
         otaReady = false;
       }
+#if ENABLE_WEB_UI
+      if (webStarted) {
+        web.stop();
+        webStarted = false;
+      }
+#endif
       // Close the TCP socket without an MQTT DISCONNECT packet so the broker
       // keeps the Last Will ("offline") active if WiFi fails to recover.
       wifiClient.stop();
@@ -2667,7 +3209,13 @@ void loop() {
 #if BLE_KEEPALIVE_MS
   // --- Keep-alive: the 2018 hood closes the link after ~100 s of idle ---
   static unsigned long lastKeepAlive = 0;
-  if (!deviceConnected || !keySubscribed) {
+  bool keyHeld = false;
+#if ENABLE_REMOTE_BRIDGE
+  portENTER_CRITICAL(&statusMux);
+  keyHeld = remoteKeyDown || remoteReleaseNeeded;
+  portEXIT_CRITICAL(&statusMux);
+#endif
+  if (!deviceConnected || !keySubscribed || keyHeld) {
     lastKeepAlive = now;
   } else if (now - lastKeepAlive >= BLE_KEEPALIVE_MS && cmdQueueHead == cmdQueueTail) {
     lastKeepAlive = now;
@@ -2696,7 +3244,7 @@ void loop() {
       wifiStarted ? (WiFi.status() == WL_CONNECTED ? "connected" : "disconnected") : "off");
   }
 
-  // --- OTA ---
+  // --- OTA & optional Web UI ---
   if (wifiStarted && WiFi.status() == WL_CONNECTED) {
     if (!otaReady) {
       ArduinoOTA.begin();
@@ -2704,6 +3252,15 @@ void loop() {
       Log.printf("[OTA] Ready (late init), IP: %s\n", WiFi.localIP().toString().c_str());
     }
     ArduinoOTA.handle();
+#if ENABLE_WEB_UI
+    if (!webStarted) {
+      setupWebRoutes();
+      web.begin();
+      webStarted = true;
+      Log.printf("[WEB] UI ready at http://%s/\n", WiFi.localIP().toString().c_str());
+    }
+    web.handleClient();
+#endif
   }
 
   // --- WiFi reconnect ---
@@ -2796,6 +3353,37 @@ void loop() {
 #endif
 
   // --- Process command queue (spaced out button presses) ---
+#if ENABLE_REMOTE_BRIDGE
+  rlink::loop(pairingMode, advBurst);
+  bool remoteDropped = rlink::consumeDisconnected() ||
+                       rlink::connHandle() == BLE_HS_CONN_HANDLE_NONE;
+  bool needRelease = false;
+  portENTER_CRITICAL(&statusMux);
+  if (remoteReleaseNeeded || (remoteKeyDown && remoteDropped)) {
+    needRelease = true;
+    remoteReleaseNeeded = true;
+  }
+  portEXIT_CRITICAL(&statusMux);
+  if (needRelease) {
+    if (!deviceConnected || !keySubscribed) {
+      portENTER_CRITICAL(&statusMux);
+      remoteKeyDown = false;
+      remoteReleaseNeeded = false;
+      portEXIT_CRITICAL(&statusMux);
+    } else {
+      uint8_t zeroReport[bfb5::KEY_REPORT_LEN] = {0};
+      if (notifyKeyReport(zeroReport)) {
+        portENTER_CRITICAL(&statusMux);
+        remoteKeyDown = false;
+        remoteReleaseNeeded = false;
+        portEXIT_CRITICAL(&statusMux);
+        Log.println("[FB] Sent fallback key release to hood");
+      }
+    }
+  }
+  processRemoteKeys();
+  publishRemoteState(false);
+#endif
   processCmdQueue();
 
   processHoodStatus();

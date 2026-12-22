@@ -176,4 +176,31 @@ inline berbel::CoverResult nextLiftState(const char* prevState, const char* prev
   return {prevState, prevPosition};
 }
 
+// True when an advertising payload identifies a 751A remote in pairing mode:
+// Flags with LE Limited Discoverable (bit 0), 16-bit HID service UUID 0x1812,
+// and local name "Hood BLE".
+inline bool isRemotePairingAdv(const uint8_t* data, uint8_t len) {
+  bool name = false, hid = false, limited = false;
+  const size_t nameLen = strlen(DEVICE_NAME);
+  for (uint8_t i = 0; i + 1 < len;) {
+    uint8_t fieldLen = data[i];
+    if (fieldLen == 0 || i + 1 + fieldLen > len) break;
+    uint8_t type = data[i + 1];
+    const uint8_t* val = data + i + 2;
+    uint8_t valLen = (uint8_t)(fieldLen - 1);
+    if (type == 0x01 && valLen >= 1) limited = (val[0] & 0x01) != 0;
+    if ((type == 0x02 || type == 0x03) && valLen >= 2) {
+      for (uint8_t k = 0; k + 1 < valLen; k += 2) {
+        if (val[k] == 0x12 && val[k + 1] == 0x18) hid = true;
+      }
+    }
+    if ((type == 0x08 || type == 0x09) && valLen == nameLen &&
+        memcmp(val, DEVICE_NAME, valLen) == 0) {
+      name = true;
+    }
+    i = (uint8_t)(i + fieldLen + 1);
+  }
+  return name && hid && limited;
+}
+
 }  // namespace bfb5
