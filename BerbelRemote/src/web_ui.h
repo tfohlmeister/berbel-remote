@@ -38,7 +38,7 @@ ol{margin:8px 0 0;padding-left:20px}pre{font:12px/1.35 ui-monospace,Consolas,mon
 <div class="card" id="paircard" hidden><h2>Haube koppeln (BFB 5)</h2><div class="row">
 <button onclick="if(confirm('Kopplungsmodus fuer die Haube starten (2 min)?'))post('/api/pairing')">Haube koppeln (2 min)</button>
 <button onclick="if(confirm('Gespeicherte Hauben-Kopplung loeschen?'))post('/api/unpair')">Kopplung loeschen</button></div>
-<ol class="mut"><li>Haube nach oben fahren, ESP32 nah an die Haube bringen.</li><li>"Haube koppeln" druecken, dann Haube innerhalb von 2 min kurz stromlos machen und wieder einschalten.</li></ol></div>
+<ol class="mut"><li>Haube nach oben fahren, ESP32 nah an die Haube bringen.</li><li>"Haube koppeln" druecken und kurz warten. Koppelt die Haube nicht von selbst (moeglich, wenn ihre bisherige Fernbedienung weg ist), innerhalb der 2 min kurz stromlos machen und wieder einschalten.</li></ol></div>
 <div class="card" id="fbcard" hidden><h2>Original-Fernbedienung</h2><div class="stat" id="fbstat"></div>
 <div class="row" style="margin-top:10px">
 <button onclick="post('/api/fb?pair=1')">FB koppeln (2 min)</button>

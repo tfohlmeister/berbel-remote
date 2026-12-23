@@ -72,12 +72,21 @@ an `X-Requested-With` header to block browser CSRF). Both features are
 compile-time opt-in (`false` by default) so standard builds keep the smaller
 BLE-peripheral-only footprint without WebServer overhead.
 
-**Pairing a 2018 hood:** the hood pairs on power-up rather than via a button
-combination. Raise the hood all the way up first (power-cycling while lowered
-can clear its lift reference; if that happens, hold the grey button next to the
-filter under the cover until the hood reaches the top), flash and boot the ESP32
-(or press the **Haube koppeln** button in Home Assistant to re-pair), then turn
-the hood off and back on at the circuit breaker.
+**Pairing a 2018 hood:** the hood does not use a button combination. Raise it
+all the way up first, in case you need the circuit breaker later. Then flash and
+boot the ESP32, or press the **Haube koppeln** button in Home Assistant to
+re-pair. Once its previous remote is gone, the hood may pair by itself: in
+[@derFrink](https://github.com/derFrink)'s test it paired with a freshly erased
+ESP32 within seconds after the previously paired ESP32 had been unplugged. This
+has only been seen when switching between two ESP32s, not with the original
+remote as the previous one.
+
+If the hood does not pair by itself, turn it off and back on at the circuit
+breaker while the ESP32 is in pairing mode (for 2 minutes after pressing the
+button, or for as long as no hood is bonded). Only do this with the hood raised:
+power-cycling while lowered can clear its lift reference. If that happens, hold
+the grey button next to the filter under the cover until the hood reaches the
+top.
 
 ### BFB 6bT and BFB 8bT
 

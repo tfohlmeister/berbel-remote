@@ -2126,7 +2126,7 @@ void publishDiscovery() {
 #endif
 
 #if REMOTE_IS_HID_751A
-  // Pairing mode trigger (the 2018 hood pairs on power-up via circuit breaker)
+  // Pairing mode trigger (the 2018 hood has no pairing button combination)
   publishDiscoveryMsg(
     "homeassistant/button/berbel_hood/pair/config",
     "\"name\":\"Haube koppeln\","
