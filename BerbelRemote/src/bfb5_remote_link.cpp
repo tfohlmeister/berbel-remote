@@ -418,9 +418,14 @@ static int gapEvent(ble_gap_event* event, void*) {
       state = ST_CONNECTED;
       if (curIdx < 0) curIdx = startWakeLocked(now);
       if (advAt) wakes[curIdx].advToConnMs = (int32_t)(now - advAt);
+      bool isPair = pairingRun;
       portEXIT_CRITICAL(&rlinkMux);
 
       if (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0) {
+        // NimBLE answers a security request from the remote with the stored key,
+        // which fails if the remote has dropped its own. Clear the bond here: such
+        // a request is handled on this same task, after this callback returns.
+        if (isPair) ble_store_util_delete_peer(&desc.peer_id_addr);
         logf("Connected to %s (handle %u), interval %u ms, timeout %u ms",
              addrText(desc.peer_id_addr).c_str(), event->connect.conn_handle,
              desc.conn_itvl * 5 / 4, desc.supervision_timeout * 10);
@@ -635,14 +640,6 @@ void loop(bool hoodPairing, bool radioBusy) {
     long since = (long)(now - cAt);
     if (since >= 0) {
       if ((tries == 0 && since >= SEC_START_MS) || (tries == 1 && since >= SEC_RETRY_MS)) {
-        if (isPairRun && tries == 0) {
-          // Clear any stale bond for this peer so NimBLE pairs fresh instead of
-          // failing encryption when the physical remote lost its keys.
-          ble_gap_conn_desc desc;
-          if (ble_gap_conn_find(conn, &desc) == 0) {
-            ble_store_util_delete_peer(&desc.peer_id_addr);
-          }
-        }
         int rc = ble_gap_security_initiate(conn);
         logf("Initiated security (%s), rc=%d", isPairRun ? "pairing" : "reconnect", rc);
         portENTER_CRITICAL(&rlinkMux);
