@@ -28,13 +28,15 @@
  *
  * Frame length varies by model and not every flag sits in the same place: the
  * BFB 6bT sends 9 bytes, the Skyline Edge Play 13 with the Deckenlicht on
- * byte[9] instead of byte[5]. The positions live in the layout tables in
- * berbel_protocol.h, which are picked by frame length.
+ * byte[9] instead of byte[5], and Motion-Lights on byte[11] & 0x01. The
+ * positions live in the layout tables in berbel_protocol.h, which are picked by
+ * frame length.
  *
  * HA Entities (via MQTT Auto-Discovery):
  *   - Oberlicht       (light)          Toggle upper light
  *   - Unterlicht      (light)          Toggle lower light
  *   - Deckenlicht     (light)          Toggle ceiling connection light (only with HOOD_HAS_CEILING_LIGHT)
+ *   - Motion-Lights   (light)          Toggle Motion-Lights (only with REMOTE_BFB_7BT)
  *   - Multifunktion   (button)         Press the multifunction key (only with HOOD_HAS_MULTI_BUTTON)
  *   - Luefter         (select)         Fan speed: Aus, Stufe 1-3, Power
  *   - Ausschalten     (button)         Power off (starts Nachlauf)
@@ -338,6 +340,9 @@ struct HoodState {
   bool lightDown = false;
 #if HOOD_HAS_CEILING_LIGHT
   bool lightCeiling = false;
+#endif
+#if REMOTE_HAS_MOTION_LIGHTS
+  bool motionLights = false;
 #endif
   uint8_t fanSpeed = 0;  // 0=off, 1-4
   bool nachlauf = false;  // timer/afterrun active
@@ -1613,6 +1618,9 @@ void processHoodStatus() {
 #if HOOD_HAS_CEILING_LIGHT
   hood.lightCeiling = status.lightCeiling;
 #endif
+#if REMOTE_HAS_MOTION_LIGHTS
+  hood.motionLights = status.motionLights;
+#endif
   hood.fanSpeed  = status.fanSpeed;
   hood.nachlauf  = status.nachlauf;
 
@@ -1688,6 +1696,9 @@ void publishState() {
 #if HOOD_HAS_CEILING_LIGHT
     "\"light_ceiling\":\"%s\","
 #endif
+#if REMOTE_HAS_MOTION_LIGHTS
+    "\"motion_lights\":\"%s\","
+#endif
     "\"fan_preset\":\"%s\","
     "\"nachlauf\":\"%s\","
 #if HOOD_HAS_LIFT
@@ -1701,6 +1712,9 @@ void publishState() {
     hood.lightDown ? "ON" : "OFF",
 #if HOOD_HAS_CEILING_LIGHT
     hood.lightCeiling ? "ON" : "OFF",
+#endif
+#if REMOTE_HAS_MOTION_LIGHTS
+    hood.motionLights ? "ON" : "OFF",
 #endif
     berbel::fanPresetName(hood.fanSpeed),
     hood.nachlauf ? "ON" : "OFF",
@@ -1859,6 +1873,7 @@ void cleanupOldDiscovery() {
     "homeassistant/fan/berbel_hood/fan/config",
     "homeassistant/binary_sensor/berbel_hood/nachlauf/config",
     "homeassistant/cover/berbel_hood/cover/config",
+    "homeassistant/button/berbel_hood/motion_lights/config",
 #if !HOOD_HAS_CEILING_LIGHT
     "homeassistant/light/berbel_hood/light_ceiling/config",
 #endif
@@ -1871,7 +1886,7 @@ void cleanupOldDiscovery() {
     "homeassistant/button/berbel_hood/temp_uplight/config",
 #endif
 #if !REMOTE_HAS_MOTION_LIGHTS
-    "homeassistant/button/berbel_hood/motion_lights/config",
+    "homeassistant/light/berbel_hood/motion_lights/config",
     "homeassistant/button/berbel_hood/motion_next/config",
 #endif
 #if !HOOD_HAS_LIFT
@@ -2075,13 +2090,16 @@ void publishDiscovery() {
 #endif
 
 #if REMOTE_HAS_MOTION_LIGHTS
-  // Motion-Lights. The first key toggles them, the second steps to the next one.
-  // Buttons for the same reason as above: the hood reports neither.
+  // Motion-Lights. The first key toggles them, and the hood reports whether they
+  // run. The second steps to the next one. No status field is known for that, so
+  // it stays a button.
   publishDiscoveryMsg(
-    "homeassistant/button/berbel_hood/motion_lights/config",
+    "homeassistant/light/berbel_hood/motion_lights/config",
     "\"name\":\"Motion-Lights\","
     "\"uniq_id\":\"berbel_motion_lights\","
+    "\"stat_t\":\"" MQTT_STATE "\","
     "\"cmd_t\":\"" MQTT_CMD_MOTION_LIGHTS "\","
+    "\"stat_val_tpl\":\"{{ value_json.motion_lights }}\","
     "\"ic\":\"mdi:motion-sensor\""
   );
 
@@ -2316,7 +2334,14 @@ void restoreStateFromMqtt(const char* json) {
 #else
     size_t len = berbel::parseStatusRaw(val, hood.raw, sizeof(hood.raw));
 #endif
-    if (len > 0) hood.rawLen = len;
+    if (len > 0) {
+      hood.rawLen = len;
+#if REMOTE_HAS_MOTION_LIGHTS
+      // From the frame, not from the motion_lights key: a state retained by a
+      // build without that key still carries the bit here.
+      hood.motionLights = berbel::decodeHoodStatus(hood.raw, len).motionLights;
+#endif
+    }
   }
 #if HOOD_HAS_LIFT
   if (berbel::jsonGetValue(json, "position", val, sizeof(val)))
@@ -2420,7 +2445,16 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   }
 #endif
 #if REMOTE_HAS_MOTION_LIGHTS
+  // Motion-Lights - TOGGLE: check state before sending. Only ON and OFF name a
+  // state to check against. Any other payload, such as PRESS, is a plain key
+  // press, which keeps clients working that use this topic as a button.
   else if (t == MQTT_CMD_MOTION_LIGHTS) {
+    bool wantOn = (strcmp(msg, "ON") == 0);
+    bool wantOff = (strcmp(msg, "OFF") == 0);
+    if ((wantOn && hood.motionLights) || (wantOff && !hood.motionLights)) {
+      Log.printf("[MQTT] Motion-Lights already %s, skipping\n", msg);
+      return;
+    }
     queueButton(BTN_MOTION_LIGHTS, "Motion-Lights");
   }
   else if (t == MQTT_CMD_MOTION_NEXT) {

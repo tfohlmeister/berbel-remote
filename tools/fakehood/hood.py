@@ -127,10 +127,11 @@ class Hood:
             self.moving = "down"
             return "cover"
         else:
-            # The 7bT keys (0x0E, 0x12-0x17) and anything else: this hood has
-            # no state for them, because no hood has been watched doing
-            # anything with them. Saying so matters, since a silent frame is
-            # indistinguishable from a bit we placed wrongly.
+            # The other 7bT keys (0x0E, 0x13-0x17) and anything else: this hood
+            # has no state for them. Only 0x16 has been watched at a real hood,
+            # where it toggles Motion-Lights on byte [11] of the long frame;
+            # that is not emulated. Reporting an unhandled press matters, since
+            # a silent frame is indistinguishable from a bit we placed wrongly.
             return "unhandled"
         return None
 

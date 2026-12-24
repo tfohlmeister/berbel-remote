@@ -100,7 +100,7 @@ two hoods only. It has **19 keys against the other two's 13**: twelve they share
 no Synchronisation key, and seven of its own.
 
 `REMOTE_BFB_7BT` switches those on. It points the Deckenlicht entity at the
-Uplight code `0x12` instead of the multifunction key, and adds five buttons:
+Uplight code `0x12` instead of the multifunction key, and adds five entities:
 
 | Entity | Code | Function |
 |---|---|---|
@@ -110,29 +110,36 @@ Uplight code `0x12` instead of the multifunction key, and adds five buttons:
 | Motion-Lights | `0x16` | switch them on or off *(Play only)* |
 | Motion-Lights weiterschalten | `0x17` | step to the next one *(Play only)* |
 
-They are **buttons, not lights or selects**, and deliberately so. A colour
-temperature key starts a sweep that a second press stops wherever it happens to
-be, and the hood's status frame carries no field for the result, so there is no
-state to track and an entity claiming one would be inventing it.
+Motion-Lights is a **light entity**, because the hood reports whether they run.
+On `berbel/hood/motion_lights/set`, `ON` and `OFF` press the key only when that
+changes something; any other payload presses it unconditionally.
+
+The other four are **buttons, not lights or selects**, and deliberately so. A
+colour temperature key starts a sweep that a second press stops wherever it
+happens to be, and the hood's status frame carries no field for the result, so
+there is no state to track and an entity claiming one would be inventing it. No
+field is known for which Motion-Light is showing either.
 
 The 19th key is `0x0E`, which the manual itself lists as *ohne Funktion*. It
 sends a code anyway, and gets no entity here because nothing is known to happen
 when it is pressed. `berbel/hood/debug/send` reaches it on any build.
 
-> **Untested against a hood.** The seven 7bT codes were read off a real remote
-> and matched to its manual, which says what the *remote* sends. None of them has
-> been driven at a Skyline Edge, because there is none here. If you have one, an
-> issue saying what actually happens would be worth a lot.
+> **Mostly untested against a hood.** The seven 7bT codes were read off a real
+> remote and matched to its manual, which says what the *remote* sends. Only
+> `0x12` and `0x16` have been driven at a Skyline Edge, by owners of a Play,
+> because there is none here. If you have one, an issue saying what the others
+> actually do would be worth a lot.
 
 Before this profile existed, Skyline Edge owners reached the ceiling light by
 setting `HOOD_HAS_CEILING_LIGHT` to `true` and adding `#define BTN_LIGHT_CEILING
 0x12` by hand. That still works and still wins over the profile default, so
-nothing needs changing on an existing install.
+nothing needs changing on an existing install. The Motion-Lights state and the
+colour temperature buttons do need `REMOTE_BFB_7BT`.
 
 Skyline Edge hoods also send a **13-byte status frame** instead of 9, which this
 firmware decodes. Fan Power in it turned out to sit on `byte[2] & 0x01` rather
-than the `0x09` this project long assumed, and what `byte[11] & 0x01` means is
-still open. See [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for the table and
+than the `0x09` this project long assumed, and `byte[11] & 0x01` reports
+Motion-Lights. See [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for the table and
 where each confirmation comes from.
 
 All of the hood-side findings were measured on a Skyline Edge **Play**. The Base
@@ -262,7 +269,7 @@ All entities are created automatically via MQTT auto-discovery.
 | Farbtemperatur Oberlicht | Button | Start or stop the colour sweep of the Effektbeleuchtung *(`REMOTE_BFB_7BT` only)* |
 | Farbtemperatur Unterlicht | Button | Same for the Kochfeld-Beleuchtung *(`REMOTE_BFB_7BT` only)* |
 | Farbtemperatur Deckenlicht | Button | Same for the Uplight *(`REMOTE_BFB_7BT` only)* |
-| Motion-Lights | Button | Switch the Motion-Lights on or off *(`REMOTE_BFB_7BT` only)* |
+| Motion-Lights | Light | Motion-Lights toggle, Skyline Edge Play *(`REMOTE_BFB_7BT` only)* |
 | Motion-Lights weiterschalten | Button | Step to the next Motion-Light *(`REMOTE_BFB_7BT` only)* |
 | Haube koppeln | Button | Enter 2-minute BLE pairing mode *(`REMOTE_BFB_5` only)* |
 | Original-FB verbunden | Binary Sensor | Physical 751A remote BLE connection status (diagnostic) *(`ENABLE_REMOTE_BRIDGE` only)* |

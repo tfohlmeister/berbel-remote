@@ -20,6 +20,7 @@ struct DecodedStatus {
   bool lightUp = false;       // Oberlicht
   bool lightDown = false;     // Unterlicht
   bool lightCeiling = false;  // Deckenlicht (ceiling connection, optional accessory)
+  bool motionLights = false;  // Motion-Lights running (Skyline Edge Play)
   uint8_t fanSpeed = 0;       // 0=off, 1-3=Stufe, 4=Power
   bool nachlauf = false;      // afterrun timer active
   bool movingUp = false;      // cover retracting
@@ -48,6 +49,7 @@ struct StatusLayout {
   StatusBit lightUp;
   StatusBit lightDown;
   StatusBit lightCeiling;
+  StatusBit motionLights;
   StatusBit nachlauf;
   StatusBit movingUp;
   StatusBit movingDown;
@@ -66,6 +68,8 @@ static const StatusLayout LAYOUT_SHORT = {
   /* lightUp      */ {2, 0x10},
   /* lightDown    */ {4, 0x10},
   /* lightCeiling */ {5, 0x01},
+  // Not in this frame. An empty mask matches nothing, so it always reads off.
+  /* motionLights */ {0, 0x00},
   /* nachlauf     */ {5, 0x90},
   /* movingUp     */ {4, 0x01},
   /* movingDown   */ {6, 0x01},
@@ -88,6 +92,9 @@ static const StatusLayout LAYOUT_LONG = {
   /* lightUp      */ {2, 0x10},
   /* lightDown    */ {4, 0x10},
   /* lightCeiling */ {9, 0x01},
+  // Measured in issue #11, on a Skyline Edge Play. Separate from the steady effect
+  // light, which is lightUp.
+  /* motionLights */ {11, 0x01},
   /* nachlauf     */ {5, 0x90},
   /* movingUp     */ {4, 0x01},
   /* movingDown   */ {6, 0x01},
@@ -125,6 +132,7 @@ inline DecodedStatus decodeHoodStatus(const uint8_t* raw, size_t len) {
   s.lightUp = statusBitSet(raw, l.lightUp);
   s.lightDown = statusBitSet(raw, l.lightDown);
   s.lightCeiling = statusBitSet(raw, l.lightCeiling);
+  s.motionLights = statusBitSet(raw, l.motionLights);
 
   // Fan speed (only one active at a time)
   if (statusBitSet(raw, l.fanPower))       s.fanSpeed = 4;

@@ -99,9 +99,10 @@
 // that out is exactly what `berbel/hood/debug/send` is for. Only the entities
 // are gated on the profile.
 //
-// None of these has been driven at a hood. They were read off a BFB 7bT and
-// matched to its manual, which is a statement about the remote, not about what
-// a hood does with them.
+// Only the Uplight (issue #3) and Motion-Lights on/off (issue #11) have been
+// driven at a hood, both on a Skyline Edge Play. The others were read off a
+// BFB 7bT and matched to its manual, which is a statement about the remote, not
+// about what a hood does with them.
 // ---------------------------------------------------------------------------
 #define BTN_NO_FUNCTION      0x0E  // the "A" key, which the manual lists as unassigned
 #define BTN_UPLIGHT          0x12  // Uplight (Skyline Edge Play); this firmware's Deckenlicht

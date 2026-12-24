@@ -304,6 +304,67 @@ void test_long_frame_both_lights(void) {
   TEST_ASSERT_TRUE(s.lightCeiling);
 }
 
+// The frames from issue #11, a Skyline Edge Play with fan step 3, cooktop and
+// ceiling light on throughout. The steady effect light and Motion-Lights are two
+// separate flags.
+void test_long_frame_effect_light_is_not_motion_lights(void) {
+  uint8_t raw[STATUS_MAX_LEN] = {0x00, 0x10, 0x10, 0x00, 0x10, 0x00, 0x00,
+                                 0x00, 0x00, 0x01, 0x00, 0x00, 0x00};
+  DecodedStatus s = decodeHoodStatus(raw, STATUS_MAX_LEN);
+  TEST_ASSERT_TRUE(s.lightUp);
+  TEST_ASSERT_FALSE(s.motionLights);
+  TEST_ASSERT_TRUE(s.lightDown);
+  TEST_ASSERT_TRUE(s.lightCeiling);
+  TEST_ASSERT_EQUAL_UINT8(3, s.fanSpeed);
+}
+
+void test_long_frame_motion_lights_on(void) {
+  uint8_t raw[STATUS_MAX_LEN] = {0x00, 0x10, 0x00, 0x00, 0x10, 0x00, 0x00,
+                                 0x00, 0x00, 0x01, 0x00, 0x01, 0x00};
+  DecodedStatus s = decodeHoodStatus(raw, STATUS_MAX_LEN);
+  TEST_ASSERT_TRUE(s.motionLights);
+  TEST_ASSERT_FALSE(s.lightUp);
+  TEST_ASSERT_TRUE(s.lightDown);
+  TEST_ASSERT_TRUE(s.lightCeiling);
+  TEST_ASSERT_EQUAL_UINT8(3, s.fanSpeed);
+}
+
+// The frame issue #11 was opened with: nothing on but Motion-Lights.
+void test_long_frame_motion_lights_alone(void) {
+  uint8_t raw[STATUS_MAX_LEN] = {0};
+  raw[11] = 0x01;
+  DecodedStatus s = decodeHoodStatus(raw, STATUS_MAX_LEN);
+  TEST_ASSERT_TRUE(s.motionLights);
+  TEST_ASSERT_FALSE(s.lightUp);
+  TEST_ASSERT_FALSE(s.lightDown);
+  TEST_ASSERT_FALSE(s.lightCeiling);
+}
+
+void test_long_frame_motion_lights_off(void) {
+  uint8_t raw[STATUS_MAX_LEN] = {0x00, 0x10, 0x00, 0x00, 0x10, 0x00, 0x00,
+                                 0x00, 0x00, 0x01, 0x00, 0x00, 0x00};
+  DecodedStatus s = decodeHoodStatus(raw, STATUS_MAX_LEN);
+  TEST_ASSERT_FALSE(s.motionLights);
+  TEST_ASSERT_FALSE(s.lightUp);
+  TEST_ASSERT_TRUE(s.lightDown);
+  TEST_ASSERT_TRUE(s.lightCeiling);
+  TEST_ASSERT_EQUAL_UINT8(3, s.fanSpeed);
+}
+
+// The short frame carries no Motion-Lights flag, whatever its bytes hold.
+// The frame is the one from issue #3 with all three lamps on.
+void test_short_frame_has_no_motion_lights(void) {
+  uint8_t raw[9] = {0x00, 0x00, 0x10, 0x00, 0x10, 0x01, 0x00, 0x00, 0x00};
+  DecodedStatus s = decodeHoodStatus(raw);
+  TEST_ASSERT_FALSE(s.motionLights);
+  TEST_ASSERT_TRUE(s.lightUp);
+  TEST_ASSERT_TRUE(s.lightDown);
+  TEST_ASSERT_TRUE(s.lightCeiling);
+
+  memset(raw, 0xFF, sizeof(raw));
+  TEST_ASSERT_FALSE(decodeHoodStatus(raw).motionLights);
+}
+
 void test_long_frame_fan_steps(void) {
   uint8_t raw[STATUS_MAX_LEN] = {0};
   raw[0] = 0x10;
@@ -553,6 +614,11 @@ int main(int, char**) {
   RUN_TEST(test_long_frame_light_ceiling);
   RUN_TEST(test_long_frame_ignores_short_frame_ceiling_bit);
   RUN_TEST(test_long_frame_both_lights);
+  RUN_TEST(test_long_frame_effect_light_is_not_motion_lights);
+  RUN_TEST(test_long_frame_motion_lights_on);
+  RUN_TEST(test_long_frame_motion_lights_alone);
+  RUN_TEST(test_long_frame_motion_lights_off);
+  RUN_TEST(test_short_frame_has_no_motion_lights);
   RUN_TEST(test_long_frame_fan_steps);
   RUN_TEST(test_unknown_frame_length_uses_short_layout);
   RUN_TEST(test_sync_packet_ignores_bytes_past_the_ninth);

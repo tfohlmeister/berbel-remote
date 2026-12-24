@@ -40,10 +40,11 @@
 // only decides what this firmware calls itself: in the boot log, and as the model
 // of the device Home Assistant creates.
 //
-// The 7bT profile adds five Home Assistant buttons for the keys the other two
-// do not have, and points the Deckenlicht entity at the Uplight code 0x12
-// instead of the multifunction key. Those keys were read off a real 7bT but
-// never driven at a hood, so what a hood does with them is untested.
+// The 7bT profile adds a Motion-Lights light and four Home Assistant buttons for
+// the keys the other two do not have, and points the Deckenlicht entity at the
+// Uplight code 0x12 instead of the multifunction key. The Uplight and
+// Motion-Lights keys have been driven at a Skyline Edge Play. The four buttons
+// were read off a real 7bT, and what a hood does with them is untested.
 #ifndef REMOTE_PROFILE
 #define REMOTE_PROFILE REMOTE_BFB_6BT
 #endif
